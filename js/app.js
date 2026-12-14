@@ -693,6 +693,32 @@ function leaveGame(clearName = true) {
 
 /* ---------- Ereignisse ---------- */
 
+function startYearCheck() {
+  if (ui.yr.running) return;
+  const ctrl = new AbortController();
+  ui.yr = { running: true, done: 0, total: ui.sp.songs.filter((x) => !x.checked).length, ctrl, msg: '' };
+  render();
+  yr.checkAll(ui.sp.songs, {
+    signal: ctrl.signal,
+    onProgress: (d, t, cur) => { ui.yr.done = d; ui.yr.total = t; ui.sp.songs = cur; sp.saveSongs(cur); if (d % 3 === 0) render(); },
+  })
+    .then((r) => { ui.sp.songs = r; sp.saveSongs(r); ui.yr = { ...ui.yr, running: false, msg: ctrl.signal.aborted ? 'Abgebrochen. Der Rest kann später geprüft werden.' : '' }; render(); })
+    .catch((err) => { ui.yr = { ...ui.yr, running: false, msg: err.message || 'Prüfung fehlgeschlagen. Internet prüfen.' }; render(); });
+}
+
+function loadPlaylist() {
+  ui.sp.msg = 'Lade …';
+  render();
+  sp.importPlaylist(ui.sp.plUrl)
+    .then((r) => {
+      ui.sp.songs = r.songs;
+      ui.sp.msg = `${r.songs.length} Songs übernommen, ${r.skipped} ohne Jahr oder lokal übersprungen, ${r.suspect} von Samplern (Jahr evtl. falsch).`;
+      render();
+      if (r.songs.length) startYearCheck(); // Jahre automatisch prüfen
+    })
+    .catch((err) => { ui.sp.msg = err.message; render(); });
+}
+
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
@@ -741,29 +767,8 @@ document.addEventListener('click', (e) => {
     case 'spconnect': sp.login().catch((err) => { ui.sp.msg = err.message; render(); }); break;
     case 'spdisconnect': sp.disconnect(); ui.sp.devices = []; render(); break;
     case 'spdevs': refreshDevices(); break;
-    case 'sploadpl':
-      ui.sp.msg = 'Lade …';
-      render();
-      sp.importPlaylist(ui.sp.plUrl)
-        .then((r) => {
-          ui.sp.songs = r.songs;
-          ui.sp.msg = `${r.songs.length} Songs übernommen, ${r.skipped} ohne Jahr oder lokal übersprungen, ${r.suspect} von Samplern (Jahr evtl. falsch).`;
-          render();
-        })
-        .catch((err) => { ui.sp.msg = err.message; render(); });
-      break;
-    case 'yrcheck': {
-      const ctrl = new AbortController();
-      ui.yr = { running: true, done: 0, total: ui.sp.songs.filter((x) => !x.checked).length, ctrl, msg: '' };
-      render();
-      yr.checkAll(ui.sp.songs, {
-        signal: ctrl.signal,
-        onProgress: (d, t, cur) => { ui.yr.done = d; ui.yr.total = t; ui.sp.songs = cur; sp.saveSongs(cur); if (d % 3 === 0) render(); },
-      })
-        .then((r) => { ui.sp.songs = r; sp.saveSongs(r); ui.yr = { ...ui.yr, running: false, msg: ctrl.signal.aborted ? 'Abgebrochen. Der Rest kann später geprüft werden.' : '' }; render(); })
-        .catch((err) => { ui.yr = { ...ui.yr, running: false, msg: err.message || 'Prüfung fehlgeschlagen. Internet prüfen.' }; render(); });
-      break;
-    }
+    case 'sploadpl': loadPlaylist(); break;
+    case 'yrcheck': startYearCheck(); break;
     case 'yrstop': ui.yr.ctrl && ui.yr.ctrl.abort(); break;
     case 'yrapply': ui.sp.songs = yr.applyEarlier(ui.sp.songs); sp.saveSongs(ui.sp.songs); render(); break;
     case 'yrdel': ui.sp.songs = yr.removeSong(ui.sp.songs, el.dataset.id); sp.saveSongs(ui.sp.songs); render(); break;
@@ -829,7 +834,11 @@ document.addEventListener('input', (e) => {
   else if (t.matches('[data-jcode]')) { ui.join.code = cleanCode(t.value); t.value = ui.join.code; }
   else if (t.matches('[data-jname]')) ui.join.name = t.value;
   else if (t.matches('[data-cid]')) sp.setClientId(t.value);
-  else if (t.matches('[data-pl]')) ui.sp.plUrl = t.value;
+  else if (t.matches('[data-pl]')) {
+    ui.sp.plUrl = t.value;
+    // Link eingefügt: sofort laden (und danach Jahre prüfen)
+    if (e.inputType === 'insertFromPaste' && sp.parsePlaylistId(t.value)) loadPlaylist();
+  }
 });
 document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('.yearlist')) ui.yrOpen = e.target.open; }, true);
 document.addEventListener('change', (e) => {

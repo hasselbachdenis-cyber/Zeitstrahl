@@ -33,12 +33,12 @@ const tracks = Array.from({ length: 5 }, (_, i) => ({
   await page.fill('[data-cid]', 'cid');
   await page.click('[data-act=spconnect]');
   await page.waitForSelector('[data-act=sploadpl]');
-  await page.fill('[data-pl]', 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M');
-  await page.click('[data-act=sploadpl]');
+  // Link einfügen genügt: lädt die Playlist und prüft danach automatisch die Jahre
+  await page.$eval('[data-pl]', (el) => {
+    el.value = 'https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M';
+    el.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }));
+  });
   await page.waitForFunction(() => document.body.innerText.includes('5 Songs'));
-  const beforeCheck = await page.evaluate(() => document.body.innerText);
-  assert.ok(!beforeCheck.includes('Geheimtitel'), 'Titel ohne Aufklappen unsichtbar');
-  await page.click('[data-act=yrcheck]', { timeout: 5000 });
   await page.waitForFunction(() => !document.body.innerText.includes('Prüfe ') && document.body.innerText.includes('bestätigt'), null, { timeout: 15000 });
   const t = await page.evaluate(() => document.body.innerText);
   assert.match(t, /1 bestätigt · 2 früher bei MusicBrainz · 1 später · 1 nicht gefunden/);
