@@ -18,8 +18,10 @@ export function viewFor(s, now = Date.now(), forIdx = -1) {
   delete v.lockedAt;
   if (v.skipped) {
     // Der übersprungene Song bleibt für Spieler verdeckt, bis der Versuch entschieden ist.
-    const done = v.skipped.claim && v.skipped.claim.ok !== null;
-    if (done) {
+    const c = v.skipped.claim;
+    const done = c && c.ok !== null;
+    const judge = c && c.ok === null && forIdx !== c.team; // alle außer dem Ergatterer dürfen entscheiden und sehen den Song
+    if (done || judge) {
       const x = s.songs[v.skipped.id];
       v.songs[v.skipped.id] = { id: x.id, title: x.title, artist: x.artist, year: x.year };
     } else delete v.skipped.id;
@@ -33,6 +35,12 @@ export function playerAction(state, idx, a) {
   if (!state || !a || idx < 0) return null;
   switch (a.type) {
     case 'PLACE': return idx === state.active ? { type: 'PLACE', slot: a.slot } : null;
+    case 'NEXT': return { type: 'NEXT' }; // jeder darf den nächsten Song starten
+    case 'CONFIRM_NAMING': return idx !== state.active ? { type: 'CONFIRM_NAMING' } : null;
+    case 'RESOLVE_CLAIM': {
+      const c = state.skipped && state.skipped.claim;
+      return c && idx !== c.team ? { type: 'RESOLVE_CLAIM', ok: !!a.ok } : null;
+    }
     case 'LOCK': return idx === state.active ? { type: 'LOCK' } : null;
     case 'REVEAL': return idx === state.active ? { type: 'REVEAL' } : null;
     case 'SKIP': return idx === state.active ? { type: 'SKIP' } : null;
@@ -45,3 +53,8 @@ export function playerAction(state, idx, a) {
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const newCode = (rand = Math.random) => Array.from({ length: 4 }, () => ALPHA[Math.floor(rand() * ALPHA.length)]).join('');
 export const cleanCode = (t) => String(t || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
+
+/** Was gerade abgespielt werden soll: nur für die Wiedergabe, wird nie angezeigt. */
+export function nowPlayingOf(s) {
+  return s && s.current && s.songs[s.current] ? { id: s.current, uri: s.songs[s.current].uri } : null;
+}

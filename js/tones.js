@@ -49,3 +49,17 @@ export function toneUrl(id) {
   cache.set(id, url);
   return url;
 }
+
+let silent = null;
+/** 0,1 s Stille: wird beim ersten Tippen abgespielt, damit spätere Songs automatisch starten dürfen. */
+export function silentUrl() {
+  if (silent) return silent;
+  const n = 2205, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 22050, true); v.setUint32(28, 44100, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  silent = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  return silent;
+}

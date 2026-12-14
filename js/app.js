@@ -1,9 +1,9 @@
 import { reduce, WIN_CARDS } from './rules.js';
 import { SAMPLE_SONGS } from './sample.js';
-import { toneUrl } from './tones.js';
+import { toneUrl, silentUrl } from './tones.js';
 import * as sp from './spotify.js';
 import * as net from './net.js';
-import { viewFor, playerAction, newCode, cleanCode } from './room.js';
+import { viewFor, playerAction, newCode, cleanCode, nowPlayingOf } from './room.js';
 
 const KEY = 'zeitstrahl-v1';
 const $ = (s) => document.querySelector(s);
@@ -31,9 +31,9 @@ const ui = {
   source: (() => { try { return localStorage.getItem('zs-source') || 'tones'; } catch { return 'tones'; } })(),
   sp: { songs: sp.loadSongs(), devices: [], msg: '', plUrl: '' },
   playing: false, err: '',
-  role: 'local', mode: 'net', me: null, revealAt: 0,
+  role: 'local', mode: 'net', me: null, revealAt: 0, hostName: 'Spieler 1', nowPlaying: null,
   room: { code: '', players: [], status: '' },
-  join: { code: '', name: '', msg: '', active: false, connected: false, lobby: [] },
+  join: { code: '', name: '', msg: '', active: false, connected: false, lobby: [], source: 'tones' },
 };
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
@@ -43,42 +43,58 @@ let room = null; // Host: Raum-Verbindung
 let conn = null; // Spieler: Verbindung zum Host
 window.__zs = { get state() { return state; }, ui };
 const audio = new Audio();
-let loadedId = null;
 
-const uriOf = (id) => (state && id && state.songs[id] ? state.songs[id].uri : undefined);
+let unlocked = false;
+/** Beim ersten Tippen kurz Stille abspielen, damit spätere Songs ohne weiteres Tippen starten dürfen. */
+function unlockAudio() {
+  if (unlocked) return;
+  unlocked = true;
+  try {
+    audio.src = silentUrl();
+    audio.play().then(() => audio.pause()).catch(() => {});
+  } catch {}
+}
 
-function syncAudio() {
-  if (ui.role === 'player') return;
-  const id = state && state.current;
-  if (id === loadedId) return;
+const meIdx = () => (ui.role === 'host' ? 0 : ui.role === 'player' ? ui.me : -1);
+const isNet = () => ui.role !== 'local';
+const usesSpotify = () => (ui.role === 'player' ? ui.join.source === 'spotify' : ui.source === 'spotify');
+
+/** Neuer Song: alte Wiedergabe stoppen, neuen merken und (bei Bedarf) sofort starten. */
+function setNowPlaying(np, autoplay) {
+  const prev = ui.nowPlaying;
+  if ((np && np.id) === (prev && prev.id)) return;
   audio.pause();
-  if (loadedId && uriOf(loadedId)) sp.pause().catch(() => {});
+  if (prev && prev.uri) sp.pause().catch(() => {});
   sp.forget();
   ui.playing = false;
-  loadedId = id;
-  if (id && !uriOf(id)) audio.src = toneUrl(id);
-  else audio.removeAttribute('src');
+  ui.err = '';
+  ui.nowPlaying = np;
+  if (np && autoplay) playCurrent();
 }
 
 async function playCurrent() {
-  if (!state || !state.current) return;
+  const np = ui.nowPlaying;
+  if (!np) return;
   ui.err = '';
   try {
-    const uri = uriOf(state.current);
-    if (uri) await sp.play(uri);
-    else await audio.play();
+    if (np.uri) await sp.play(np.uri);
+    else {
+      const url = toneUrl(np.id);
+      if (audio.getAttribute('src') !== url) audio.src = url;
+      await audio.play();
+    }
     ui.playing = true;
   } catch {
-    ui.err = uriOf(state.current)
-      ? 'Wiedergabe nicht möglich. Spotify-Gerät prüfen (Premium nötig, Spotify auf dem Gerät geöffnet).'
-      : 'Wiedergabe nicht möglich.';
+    ui.err = np.uri
+      ? 'Wiedergabe nicht möglich. Spotify verbinden und ein Gerät wählen (Premium nötig, Spotify auf dem Gerät geöffnet).'
+      : 'Zum Abspielen auf Play tippen.';
   }
   render();
 }
 
 async function pauseCurrent() {
   try {
-    if (state && uriOf(state.current)) await sp.pause();
+    if (ui.nowPlaying && ui.nowPlaying.uri) await sp.pause();
     else audio.pause();
   } catch {}
   ui.playing = false;
@@ -103,16 +119,14 @@ function dispatch(action) {
   state = next;
   ui.challengeTeam = null;
   save();
-  syncAudio();
+  setNowPlaying(nowPlayingOf(state), true);
   if (ui.role === 'host') pushAll();
   render();
   return true;
 }
 
 function nextSong() {
-  if (state && state.phase === 'revealed' && state.winner === null) {
-    if (dispatch({ type: 'NEXT', r: Math.random() })) playCurrent();
-  }
+  if (state && state.phase === 'revealed' && state.winner === null) perform({ type: 'NEXT' });
 }
 
 /* ---------- Ansichten ---------- */
@@ -212,7 +226,8 @@ function setupHTML() {
         <button class="tab ${online ? '' : 'on'}" data-act="mode" data-v="local">Alle an einem Gerät</button>
       </div>
       ${online
-        ? `<p class="hint">Dieses Gerät ist der DJ. Die Mitspieler melden sich mit einem Code auf ihrem Handy an.</p>
+        ? `<p class="hint">Du spielst selbst mit. Die anderen melden sich mit einem Code auf ihrem eigenen Gerät an. Der Song startet bei allen gleichzeitig.</p>
+           <div class="player-in">${avatar(0, ui.hostName)}<input type="text" aria-label="Dein Name" data-hostname value="${esc(ui.hostName)}" maxlength="20"></div>
            <div class="row"><button class="primary" data-act="host-open" ${sourceReady() ? '' : 'disabled'} style="flex:1;min-height:60px;font-size:1.2rem">Raum öffnen</button></div>`
         : `${ui.names.map((n, i) => `<div class="player-in">${avatar(i, n)}<input type="text" aria-label="Spieler ${i + 1}" data-name="${i}" value="${esc(n)}"></div>`).join('')}
            <div class="row">
@@ -235,12 +250,12 @@ function lobbyHTML() {
       ${r.status ? `<div class="msg">${esc(r.status)}</div>` : ''}</div>
     <section class="panel"><h2>Spieler (${n}/6)</h2>
       <div class="plist">${r.players.map((p, i) => `<div class="pl">${avatar(i, p.name)}<b style="flex:1">${esc(p.name)}</b>
-        <span class="dot ${room && room.online(p.pid) ? '' : 'off'}" title="${room && room.online(p.pid) ? 'verbunden' : 'getrennt'}"></span>
-        <button data-act="kick" data-pid="${esc(p.pid)}" aria-label="Entfernen" style="min-height:36px;padding:4px 10px">✕</button></div>`).join('') || '<p class="hint">Noch niemand da. Warte auf die Mitspieler …</p>'}</div>
+        <span class="dot ${p.pid === 'host' || (room && room.online(p.pid)) ? '' : 'off'}"></span>
+        ${p.pid === 'host' ? '<span class="meta">du</span>' : `<button data-act="kick" data-pid="${esc(p.pid)}" aria-label="Entfernen" style="min-height:36px;padding:4px 10px">✕</button>`}</div>`).join('') || '<p class="hint">Noch niemand da. Warte auf die Mitspieler …</p>'}</div>
     </section>
     <div class="row"><button class="primary" data-act="start" ${ready ? '' : 'disabled'} style="flex:1;min-height:60px;font-size:1.2rem">Spiel starten</button>
       <button data-act="closeroom">Raum schließen</button></div>
-    ${ready ? '' : `<p class="hint">Zum Start braucht es mindestens 2 Spieler${ui.source === 'spotify' && !sp.getDevice() ? ' und ein gewähltes Spotify-Gerät' : ''}.</p>`}`;
+    ${ready ? '' : `<p class="hint">Zum Start braucht es mindestens 2 Spieler${ui.source === 'spotify' && !sp.getDevice() ? ' und dein gewähltes Spotify-Gerät' : ''}.</p>`}`;
 }
 
 function playerHTML() {
@@ -248,9 +263,25 @@ function playerHTML() {
   if (!j.active) return `<section class="panel"><h2>Als Spieler beitreten</h2>${joinFormHTML()}</section>`;
   if (state) return fieldHTML();
   return `<div class="hero">${vinyl('spin', '#ffc233')}<div><h1>${j.connected ? 'Du bist drin' : 'Verbinde …'}</h1>
-      <p>${j.connected ? 'Warte, bis der DJ das Spiel startet.' : esc(j.msg || 'Einen Moment …')}</p></div></div>
+      <p>${j.connected ? 'Warte, bis das Spiel startet.' : esc(j.msg || 'Einen Moment …')}</p></div></div>
+    ${j.source === 'spotify' ? `<section class="panel"><h2>Dein Spotify</h2><p class="hint">Der Song läuft auf deinem Spotify (Premium nötig). Verbinde dich und wähle dein Gerät. Titel und Interpret bleiben verdeckt.</p>${deviceSetupHTML()}</section>` : ''}
     ${j.lobby.length ? `<section class="panel"><h2>Im Raum</h2><div class="plist">${j.lobby.map((n, i) => `<div class="pl">${avatar(i, n)}<b>${esc(n)}</b></div>`).join('')}</div></section>` : ''}
     ${j.msg && j.connected ? `<div class="msg bad">${esc(j.msg)}</div>` : ''}`;
+}
+
+function deviceSetupHTML() {
+  const x = ui.sp;
+  let h = `<div><label for="cid2">Client-ID der Spotify-Entwickler-App</label>
+    <input id="cid2" type="text" data-cid value="${esc(sp.getClientId())}" autocomplete="off"></div>`;
+  if (!sp.isConnected()) {
+    h += `<div class="row"><button class="primary" data-act="spconnect">Mit Spotify verbinden</button></div>`;
+  } else {
+    h += `<div><label for="dev2">Wiedergabegerät</label>
+      <select id="dev2" data-dev>${'<option value="">– wählen –</option>' + x.devices.map((d) => `<option value="${esc(d.id)}" ${d.id === sp.getDevice() ? 'selected' : ''}>${esc(d.name)} (${esc(d.type)})</option>`).join('')}</select></div>
+      <div class="row"><button data-act="spdevs">Geräte suchen</button><button data-act="spdisconnect">Trennen</button></div>`;
+  }
+  if (x.msg) h += `<div class="msg">${esc(x.msg)}</div>`;
+  return h;
 }
 
 function djBlockHTML() {
@@ -258,14 +289,16 @@ function djBlockHTML() {
   const playing = ui.playing;
   const canNext = s.phase === 'revealed' && s.winner === null;
   const status = playing ? 'Song läuft' : 'Pausiert';
+  const np = !!ui.nowPlaying;
   return `<section class="djbar ${playing ? 'playing' : ''}">
     <div class="status"><span class="eq"><i></i><i></i><i></i><i></i></span>${status}</div>
     <div class="ctrl">
-      <button class="${playing ? '' : 'primary'}" data-act="play" ${s.current ? '' : 'disabled'}>${I.play}Play</button>
-      <button data-act="pause" ${s.current ? '' : 'disabled'}>${I.pause}Pause</button>
+      <button class="${playing ? '' : 'primary'}" data-act="play" ${np ? '' : 'disabled'}>${I.play}Play</button>
+      <button data-act="pause" ${np ? '' : 'disabled'}>${I.pause}Pause</button>
       <button class="wide ${canNext ? 'primary' : ''}" data-act="next" ${canNext ? '' : 'disabled'}>${I.next}Nächster Song</button>
     </div>
     ${ui.err ? `<div class="msg bad">${esc(ui.err)}</div>` : ''}
+    ${usesSpotify() ? `<details class="dev" ${sp.getDevice() ? '' : 'open'}><summary>Dein Spotify-Gerät${sp.getDevice() ? '' : ' (bitte wählen)'}</summary>${deviceSetupHTML()}</details>` : ''}
   </section>`;
 }
 
@@ -275,7 +308,7 @@ function card(song) {
 
 function slotHTML(i, mode, s) {
   const marks = [];
-  const showTentative = s.phase === 'listen' && (ui.role === 'local' || (ui.role === 'player' && ui.me === s.active));
+  const showTentative = s.phase === 'listen' && (!isNet() || meIdx() === s.active);
   if (s.phase === 'challenge' || showTentative) {
     if (s.placement === i) marks.push(avatar(s.active, s.teams[s.active].name));
     if (s.challenge && s.challenge.slot === i) marks.push(avatar(s.challenge.team, s.teams[s.challenge.team].name));
@@ -288,8 +321,8 @@ function boardHTML(s) {
   const t = s.teams[s.active];
   const tl = t.timeline;
   const interactive = s.phase === 'listen' || s.phase === 'challenge';
-  const mine = ui.role === 'local' || (ui.role === 'player' && ui.me === s.active);
-  const canChallenge = ui.role === 'local' || (ui.role === 'player' && ui.challengeTeam === ui.me);
+  const mine = !isNet() || meIdx() === s.active;
+  const canChallenge = !isNet() || ui.challengeTeam === meIdx();
   const mode =
     s.phase === 'listen' ? (mine ? 'place' : null) : s.phase === 'challenge' && !s.challenge && ui.challengeTeam !== null && canChallenge ? 'challenge' : null;
   let track = '';
@@ -348,24 +381,23 @@ function countdownHTML() {
 function claimHTML(s) {
   const sk = s.skipped;
   if (!sk || s.phase === 'ended') return '';
-  const role = ui.role;
-  const me = role === 'player' ? ui.me : -1;
-  const ctl = role !== 'player';
+  const net_ = isNet();
+  const me = meIdx();
   const by = esc(s.teams[sk.by].name);
   const disc = `<span style="width:34px;flex:none">${vinyl('', '#ff7ab8', true)}</span>`;
   if (!sk.claim) {
-    const cands =
-      role === 'local' ? s.teams.filter((x) => x.id !== sk.by && x.tokens >= 1)
-      : role === 'player' ? s.teams.filter((x) => x.id === me && x.id !== sk.by && x.tokens >= 1)
-      : [];
+    const cands = !net_
+      ? s.teams.filter((x) => x.id !== sk.by && x.tokens >= 1)
+      : s.teams.filter((x) => x.id === me && x.id !== sk.by && x.tokens >= 1);
     return `<div class="msg claim">${disc}<span>${by} hat einen Song übersprungen. Wer Titel und Interpret kennt, kann ihn für 1 Token ergattern.</span></div>
-      ${cands.length ? `<div class="row">${cands.map((x) => `<button data-act="claim" data-t="${x.id}">${avatar(x.id, x.name)}Song ergattern${role === 'local' ? `: ${esc(x.name)}` : ''} (1 Token)</button>`).join('')}</div>` : ''}`;
+      ${cands.length ? `<div class="row">${cands.map((x) => `<button data-act="claim" data-t="${x.id}">${avatar(x.id, x.name)}Song ergattern${net_ ? '' : `: ${esc(x.name)}`} (1 Token)</button>`).join('')}</div>` : ''}`;
   }
   const who = esc(s.teams[sk.claim.team].name);
   const song = s.songs[sk.id];
   if (sk.claim.ok === null) {
+    const judge = !net_ || me !== sk.claim.team;
     return `<div class="msg claim">${disc}<span>${who} versucht, den übersprungenen Song zu nennen (Titel und Interpret).</span></div>
-      ${ctl && song ? `<div class="panel"><p class="hint">Nur für den DJ: Hat ${who} es richtig genannt?</p>
+      ${judge && song ? `<div class="panel"><p class="hint">Hat ${who} es richtig genannt?</p>
         <div><b>${esc(song.title)}</b> · ${esc(song.artist)} · ${song.year}</div>
         <div class="row"><button class="primary" data-act="claimok">Richtig</button><button data-act="claimno">Falsch</button></div></div>` : ''}`;
   }
@@ -378,10 +410,10 @@ function claimHTML(s) {
 function fieldHTML() {
   const s = state;
   const t = s.teams[s.active];
-  const role = ui.role;
-  const me = role === 'player' ? ui.me : -1;
-  const iAmActive = role === 'local' || me === s.active;
-  const ctl = role !== 'player'; // dieses Gerät darf aufdecken und weiterschalten
+  const net_ = isNet();
+  const me = meIdx();
+  const iAmActive = !net_ || me === s.active;
+  const owner = ui.role !== 'player'; // dieses Gerät darf die Partie neu starten
   const name = esc(t.name);
   let h = scoreHTML(s);
 
@@ -389,17 +421,16 @@ function fieldHTML() {
     const won = s.winner !== null && s.teams[s.winner].timeline.length >= WIN_CARDS;
     const w = s.winner === null ? 'Unentschieden' : `${esc(s.teams[s.winner].name)} gewinnt`;
     const lastClaim = s.skipped && s.skipped.claim && s.skipped.claim.ok !== null ? claimHTML({ ...s, phase: 'x' }) : '';
-    return h + lastClaim + `<div class="msg win">${I.trophy}<span>${won ? `${w} mit ${WIN_CARDS} Karten!` : `Alle Songs gespielt: ${w}.`}</span></div>${ctl ? '<div class="row"><button class="primary" data-act="reset">Neue Partie</button></div>' : ''}`;
+    return h + lastClaim + `<div class="msg win">${I.trophy}<span>${won ? `${w} mit ${WIN_CARDS} Karten!` : `Alle Songs gespielt: ${w}.`}</span></div>${owner ? '<div class="row"><button class="primary" data-act="reset">Neue Partie</button></div>' : ''}`;
   }
 
   h += claimHTML(s);
 
-  const title = role === 'player' && iAmActive ? 'Du bist dran' : `${name} ist dran`;
+  const title = net_ && iAmActive ? 'Du bist dran' : `${name} ist dran`;
   if (s.phase === 'listen' || s.phase === 'challenge') {
     const sub =
       s.phase === 'challenge' ? 'Festgelegt. Die anderen haben jetzt Bedenkzeit.'
-      : role === 'local' ? 'Platte im DJ-Modus abspielen, zuhören, ein Feld wählen (änderbar) und festlegen.'
-      : role === 'host' ? `Platte im DJ-Modus abspielen. ${name} wählt auf dem eigenen Gerät.`
+      : !net_ ? 'Zuhören, ein Feld wählen (änderbar) und festlegen.'
       : iAmActive ? 'Hör zu, wähle ein Feld (du kannst es ändern) und tippe dann auf „Festlegen“.'
       : `Hör zu. ${name} legt die Platte gleich ab.`;
     h += `<div class="stage"><div class="mystery ${ui.playing ? 'spin' : ''}">${vinyl('', pc(s.active), true)}</div>
@@ -410,7 +441,7 @@ function fieldHTML() {
 
   if (s.phase === 'listen') {
     h += boardHTML(s);
-    if (role === 'local' || (role === 'player' && iAmActive)) {
+    if (iAmActive) {
       h += `<div class="row">
         <button class="primary" data-act="lock" ${s.placement === null ? 'disabled' : ''} style="flex:1;min-height:60px;font-size:1.2rem">Auswahl festlegen</button>
         <button data-act="skip" ${t.tokens < 1 ? 'disabled' : ''}>Song überspringen (1 Token)</button></div>`;
@@ -419,38 +450,36 @@ function fieldHTML() {
     h += boardHTML(s);
     h += countdownHTML();
     if (!s.challenge) {
-      const others =
-        role === 'local' ? s.teams.filter((x) => x.id !== s.active && x.tokens >= 1)
-        : role === 'player' ? s.teams.filter((x) => x.id === me && x.id !== s.active && x.tokens >= 1)
-        : [];
+      const others = !net_
+        ? s.teams.filter((x) => x.id !== s.active && x.tokens >= 1)
+        : s.teams.filter((x) => x.id === me && x.id !== s.active && x.tokens >= 1);
       if (ui.challengeTeam !== null) h += `<p class="hint">${esc(s.teams[ui.challengeTeam].name)}: ein anderes Feld wählen.</p>`;
-      else h += `<p class="hint">${others.length || role === 'host' ? 'Wer anderer Meinung ist, kann jetzt mit 1 Token Einspruch erheben.' : 'Warte auf das Aufdecken.'}</p>`;
+      else h += `<p class="hint">${others.length ? 'Wer anderer Meinung ist, kann jetzt mit 1 Token Einspruch erheben.' : 'Warte auf das Aufdecken.'}</p>`;
       h += `<div class="row">${others
         .map(
           (x) =>
-            `<button class="tab ${ui.challengeTeam === x.id ? 'on' : ''}" data-act="chteam" data-t="${x.id}">${avatar(x.id, x.name)}Einspruch${role === 'local' ? `: ${esc(x.name)}` : ''} (1 Token)</button>`
+            `<button class="tab ${ui.challengeTeam === x.id ? 'on' : ''}" data-act="chteam" data-t="${x.id}">${avatar(x.id, x.name)}Einspruch${net_ ? '' : `: ${esc(x.name)}`} (1 Token)</button>`
         )
         .join('')}</div>`;
     } else {
       h += `<p class="hint">Einspruch von ${esc(s.teams[s.challenge.team].name)} ist gesetzt.</p>`;
     }
-    if (role === 'local' || (role === 'player' && iAmActive)) {
+    if (iAmActive) {
       const left = waitLeft();
       h += `<div class="row"><button class="primary" id="revealbtn" data-act="reveal" ${left > 0 ? 'disabled' : ''} style="flex:1;min-height:60px;font-size:1.2rem">${left > 0 ? `Aufdecken in ${Math.ceil(left / 1000)} s` : 'Aufdecken'}</button></div>`;
-    } else if (role === 'host') h += `<p class="hint">${name} deckt nach der Bedenkzeit auf.</p>`;
+    } else h += `<p class="hint">${name} deckt nach der Bedenkzeit auf.</p>`;
   } else if (s.phase === 'revealed') {
     const song = s.songs[s.current];
     h += `<div class="reveal" style="--c:var(${decadeVar(song.year)})"><div class="y">${song.year}</div><div class="t">${esc(song.title)}</div><div class="a">${esc(song.artist)}</div></div>`;
     h += resultHTML(s);
     h += boardHTML(s);
-    if (ctl) {
-      h += `<div class="row">
-      <button data-act="naming" ${s.namingConfirmed ? 'disabled' : ''}>Titel &amp; Interpret richtig genannt? (+1 Token für ${name})</button>
-      ${s.winner === null ? '' : '<button class="primary" data-act="reset">Neue Partie</button>'}
+    const canJudge = !net_ || me !== s.active;
+    h += `<div class="row">
+      ${canJudge ? `<button data-act="naming" ${s.namingConfirmed ? 'disabled' : ''}>Titel &amp; Interpret richtig genannt? (+1 Token für ${name})</button>` : ''}
+      ${s.winner !== null && owner ? '<button class="primary" data-act="reset">Neue Partie</button>' : ''}
     </div>`;
-    } else if (s.winner === null) h += '<p class="hint">Warte auf den nächsten Song.</p>';
   }
-  if (role !== 'player') h += djBlockHTML();
+  h += djBlockHTML();
   return h;
 }
 
@@ -468,12 +497,17 @@ function render() {
 
 /* ---------- Mehrgeräte-Modus ---------- */
 
+const withRand = (a) => (a.type === 'SKIP' || a.type === 'NEXT' ? { ...a, r: Math.random() } : a);
+
 function perform(a) {
   if (ui.role === 'player') {
     if (conn) conn.send({ t: 'act', a });
     ui.challengeTeam = null;
     render();
-  } else dispatch(a.type === 'SKIP' ? { ...a, r: Math.random() } : a);
+  } else if (ui.role === 'host') {
+    const b = playerAction(state, 0, a); // der Host ist Spieler 0 und unterliegt denselben Regeln
+    if (b) dispatch(withRand(b));
+  } else dispatch(withRand(a));
 }
 
 const persistRoom = () =>
@@ -484,13 +518,15 @@ function pushAll() {
   room.each((pid) => {
     const idx = ui.room.players.findIndex((x) => x.pid === pid);
     return state
-      ? { t: 'view', s: viewFor(state, Date.now(), idx), you: idx }
-      : { t: 'lobby', names: ui.room.players.map((x) => x.name), you: idx };
+      ? { t: 'view', s: viewFor(state, Date.now(), idx), you: idx, play: nowPlayingOf(state), source: ui.source }
+      : { t: 'lobby', names: ui.room.players.map((x) => x.name), you: idx, source: ui.source };
   });
 }
 
 function openRoom(code, retries = 4) {
   ui.role = 'host';
+  ui.me = 0;
+  if (!ui.room.players.some((p) => p.pid === 'host')) ui.room.players.unshift({ pid: 'host', name: ui.hostName.trim() || 'Spieler 1' });
   ui.room.code = code;
   ui.room.status = 'Verbinde mit dem Vermittler …';
   persistRoom();
@@ -522,8 +558,7 @@ function openRoom(code, retries = 4) {
       if (m.t !== 'act' || !state) return;
       const a = playerAction(state, ui.room.players.findIndex((x) => x.pid === pid), m.a);
       if (!a) return;
-      if (a.type === 'SKIP') a.r = Math.random();
-      dispatch(a);
+      dispatch(withRand(a));
     },
     onLeave: () => { render(); },
   });
@@ -535,6 +570,8 @@ function closeRoom() {
   ui.room = { code: '', players: [], status: '' };
   persistRoom();
   ui.role = 'local';
+  ui.me = null;
+  setNowPlaying(null, false);
   state = null;
   save();
   render();
@@ -573,6 +610,8 @@ function joinGame(code, name) {
       if (m.t === 'view') {
         const prev = state;
         state = m.s;
+        ui.join.source = m.source || 'tones';
+        setNowPlaying(m.play || null, true);
         ui.me = m.you;
         ui.revealAt = Date.now() + (m.s.wait ?? 0);
         if (!prev || prev.phase !== m.s.phase || m.s.challenge) ui.challengeTeam = null;
@@ -582,6 +621,7 @@ function joinGame(code, name) {
         state = null;
         ui.me = m.you;
         ui.join.lobby = m.names;
+        ui.join.source = m.source || 'tones';
         ui.join.connected = true;
         ui.join.msg = '';
       } else if (m.t === 'err') {
@@ -600,6 +640,7 @@ function leaveGame(clearName = true) {
   store.set('zs-join', null);
   state = null;
   ui.me = null;
+  setNowPlaying(null, false);
   ui.join = { ...ui.join, active: false, connected: false, lobby: [], msg: clearName ? '' : ui.join.msg };
   render();
 }
@@ -614,6 +655,7 @@ document.addEventListener('click', (e) => {
   switch (act) {
     case 'view': ui.view = el.dataset.v; render(); break;
     case 'start': {
+      unlockAudio();
       const names = ui.role === 'host'
         ? ui.room.players.map((p) => p.name)
         : [...document.querySelectorAll('[data-name]')].map((x, k) => x.value.trim() || `Spieler ${k + 1}`);
@@ -641,9 +683,9 @@ document.addEventListener('click', (e) => {
     }
     case 'lock': perform({ type: 'LOCK' }); break;
     case 'reveal': perform({ type: 'REVEAL' }); break;
-    case 'naming': dispatch({ type: 'CONFIRM_NAMING' }); break;
+    case 'naming': perform({ type: 'CONFIRM_NAMING' }); break;
     case 'skip': perform({ type: 'SKIP' }); break;
-    case 'play': setMediaSession(); playCurrent(); break;
+    case 'play': unlockAudio(); setMediaSession(); playCurrent(); break;
     case 'pause': pauseCurrent(); break;
     case 'source':
       ui.source = el.dataset.v;
@@ -667,11 +709,8 @@ document.addEventListener('click', (e) => {
     case 'next': nextSong(); break;
     case 'reset':
       if (window.confirm('Partie wirklich beenden und neu starten?')) {
-        audio.pause();
-        sp.pause().catch(() => {});
         state = null;
-        loadedId = null;
-        ui.playing = false;
+        setNowPlaying(null, false);
         ui.view = 'field';
         save();
         if (ui.role === 'host') pushAll();
@@ -679,10 +718,10 @@ document.addEventListener('click', (e) => {
       }
       break;
     case 'claim': perform({ type: 'CLAIM', team: Number(el.dataset.t) }); break;
-    case 'claimok': dispatch({ type: 'RESOLVE_CLAIM', ok: true }); break;
-    case 'claimno': dispatch({ type: 'RESOLVE_CLAIM', ok: false }); break;
+    case 'claimok': perform({ type: 'RESOLVE_CLAIM', ok: true }); break;
+    case 'claimno': perform({ type: 'RESOLVE_CLAIM', ok: false }); break;
     case 'mode': ui.mode = el.dataset.v; render(); break;
-    case 'host-open': openRoom(newCode()); break;
+    case 'host-open': unlockAudio(); openRoom(newCode()); break;
     case 'closeroom':
       if (window.confirm('Raum wirklich schließen?')) closeRoom();
       break;
@@ -698,6 +737,7 @@ document.addEventListener('click', (e) => {
       const name = ui.join.name.trim();
       if (code.length !== 4) { ui.join.msg = 'Der Raumcode hat 4 Buchstaben.'; render(); break; }
       if (!name) { ui.join.msg = 'Bitte einen Namen eingeben.'; render(); break; }
+      unlockAudio();
       joinGame(code, name);
       break;
     }
@@ -707,7 +747,7 @@ document.addEventListener('click', (e) => {
 
 ['play', 'pause', 'ended'].forEach((ev) =>
   audio.addEventListener(ev, () => {
-    if (state && ui.role !== 'player') render();
+    if (state) render();
   })
 );
 
@@ -724,6 +764,7 @@ async function refreshDevices() {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.matches('[data-name]')) ui.names[Number(t.dataset.name)] = t.value;
+  else if (t.matches('[data-hostname]')) ui.hostName = t.value;
   else if (t.matches('[data-jcode]')) { ui.join.code = cleanCode(t.value); t.value = ui.join.code; }
   else if (t.matches('[data-jname]')) ui.join.name = t.value;
   else if (t.matches('[data-cid]')) sp.setClientId(t.value);
@@ -767,7 +808,7 @@ setInterval(() => {
   }
 })();
 
-syncAudio();
+setNowPlaying(nowPlayingOf(state), false);
 setMediaSession();
 render();
 sp.handleRedirect()

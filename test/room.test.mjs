@@ -37,8 +37,9 @@ test('Berechtigungen: nur der aktive Spieler platziert/überspringt, Einspruch n
   assert.equal(playerAction(s, 1, { type: 'SKIP' }), null);
   assert.deepEqual(playerAction(s, 1, { type: 'CHALLENGE', team: 0, slot: 0 }), { type: 'CHALLENGE', team: 1, slot: 0 });
   assert.equal(playerAction(s, 1, { type: 'REVEAL' }), null);
-  assert.equal(playerAction(s, 1, { type: 'NEXT' }), null);
-  assert.equal(playerAction(s, 1, { type: 'CONFIRM_NAMING' }), null);
+  assert.deepEqual(playerAction(s, 1, { type: 'NEXT' }), { type: 'NEXT' });
+  assert.deepEqual(playerAction(s, 1, { type: 'CONFIRM_NAMING' }), { type: 'CONFIRM_NAMING' });
+  assert.equal(playerAction(s, 0, { type: 'CONFIRM_NAMING' }), null, 'der aktive Spieler bestätigt sich nicht selbst');
   assert.equal(playerAction(s, -1, { type: 'PLACE', slot: 0 }), null);
 });
 
@@ -50,9 +51,11 @@ test('Raumcode: vier Buchstaben, Eingabe wird bereinigt', () => {
 test('Spieleransicht: übersprungener Song bleibt verdeckt, bis der Versuch entschieden ist', () => {
   let s = reduce(start(), { type: 'SKIP', r: 0 });
   const skippedSong = s.songs[s.skipped.id];
-  assert.ok(!JSON.stringify(viewFor(s)).includes(skippedSong.title), 'vor dem Versuch');
+  assert.ok(!JSON.stringify(viewFor(s, Date.now(), 1)).includes(skippedSong.title), 'vor dem Versuch');
   s = reduce(s, { type: 'CLAIM', team: 1 });
-  assert.ok(!JSON.stringify(viewFor(s)).includes(skippedSong.title), 'während des Versuchs');
+  assert.ok(!JSON.stringify(viewFor(s, Date.now(), 1)).includes(skippedSong.title), 'Ergatterer sieht den Song nicht');
+  assert.equal(viewFor(s, Date.now(), 0).songs[s.skipped.id].title, skippedSong.title, 'andere sehen ihn zum Entscheiden');
+  assert.deepEqual(playerAction(s, 0, { type: 'RESOLVE_CLAIM', ok: true }), { type: 'RESOLVE_CLAIM', ok: true });
   s = reduce(s, { type: 'RESOLVE_CLAIM', ok: false });
   assert.equal(viewFor(s).songs[s.skipped.id].title, skippedSong.title);
   assert.deepEqual(playerAction(s, 1, { type: 'CLAIM' }), { type: 'CLAIM', team: 1 });
