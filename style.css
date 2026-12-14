@@ -159,3 +159,5 @@ code{background:var(--ink);padding:2px 6px;border-radius:6px;word-break:break-al
 .dot.off{background:var(--line)}
 @media (max-width:480px){#bar{padding:8px 10px;gap:6px}#bar button{padding:8px 10px;min-height:44px}.brand .name{display:none}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.ver { position: fixed; right: 8px; bottom: 6px; font: 600 11px/1 'Figtree', sans-serif; color: var(--muted, #8a93b8); opacity: .6; pointer-events: none; z-index: 50; }
