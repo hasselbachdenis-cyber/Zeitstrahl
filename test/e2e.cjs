@@ -25,6 +25,7 @@ async function run(name, viewport) {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(URL);
+  await page.click('[data-act=mode][data-v=local]');
   await page.click('[data-act=start]');
 
   // vor dem Aufdecken: nirgends Songdaten des laufenden Songs

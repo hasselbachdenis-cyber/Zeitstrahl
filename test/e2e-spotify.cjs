@@ -36,6 +36,7 @@ const tracks = Array.from({ length: 12 }, (_, i) => ({
   await page.click('[data-act=sploadpl]');
   await page.waitForFunction(() => document.body.innerText.includes('12 Songs'));
   await page.selectOption('[data-dev]', 'dev1');
+  await page.click('[data-act=mode][data-v=local]');
   assert.equal(await page.isDisabled('[data-act=start]'), false);
   await page.click('[data-act=start]');
 

@@ -2,6 +2,8 @@ import { reduce, WIN_CARDS } from './rules.js';
 import { SAMPLE_SONGS } from './sample.js';
 import { toneUrl } from './tones.js';
 import * as sp from './spotify.js';
+import * as net from './net.js';
+import { viewFor, playerAction, newCode, cleanCode } from './room.js';
 
 const KEY = 'zeitstrahl-v1';
 const $ = (s) => document.querySelector(s);
@@ -18,6 +20,7 @@ function load() {
 }
 function save() {
   try {
+    if (ui.role === 'player') return;
     state ? localStorage.setItem(KEY, JSON.stringify(state)) : localStorage.removeItem(KEY);
   } catch {}
 }
@@ -28,13 +31,24 @@ const ui = {
   source: (() => { try { return localStorage.getItem('zs-source') || 'tones'; } catch { return 'tones'; } })(),
   sp: { songs: sp.loadSongs(), devices: [], msg: '', plUrl: '' },
   playing: false, err: '',
+  role: 'local', mode: 'net', me: null,
+  room: { code: '', players: [], status: '' },
+  join: { code: '', name: '', msg: '', active: false, connected: false, lobby: [] },
 };
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+let room = null; // Host: Raum-Verbindung
+let conn = null; // Spieler: Verbindung zum Host
+window.__zs = { get state() { return state; }, ui };
 const audio = new Audio();
 let loadedId = null;
 
 const uriOf = (id) => (state && id && state.songs[id] ? state.songs[id].uri : undefined);
 
 function syncAudio() {
+  if (ui.role === 'player') return;
   const id = state && state.current;
   if (id === loadedId) return;
   audio.pause();
@@ -89,6 +103,7 @@ function dispatch(action) {
   ui.challengeTeam = null;
   save();
   syncAudio();
+  if (ui.role === 'host') pushAll();
   render();
   return true;
 }
@@ -131,6 +146,10 @@ const coins = (n, total = Math.max(n, 5)) =>
 
 function renderBar() {
   const logo = `<span class="brand">${vinyl('', '#ff6b57')}<span class="name">ZEITSTRAHL</span></span>`;
+  if (ui.role === 'player') {
+    $('#bar').innerHTML = `${logo}${ui.join.active ? '<button data-act="leave">Verlassen</button>' : ''}`;
+    return;
+  }
   $('#bar').innerHTML = state
     ? `${logo}
        <button class="tab ${ui.view === 'dj' ? 'on' : ''}" data-act="view" data-v="dj">${I.dj}DJ</button>
@@ -139,8 +158,12 @@ function renderBar() {
     : logo;
 }
 
-const minSongs = () => ui.names.length + 1;
+const playerCount = () => (ui.role === 'host' ? ui.room.players.length : ui.names.length);
+const minSongs = () => Math.max(3, playerCount() + 1);
+const sourceReady = () => ui.source === 'tones' || (ui.sp.songs.length >= 3 && !!sp.getDevice());
 const canStart = () => ui.source === 'tones' || (ui.sp.songs.length >= minSongs() && !!sp.getDevice());
+const songsForGame = () => (ui.source === 'spotify' ? ui.sp.songs : SAMPLE_SONGS);
+const joinLink = () => `${location.origin}${location.pathname}?raum=${ui.room.code}`;
 
 function spotifySetupHTML() {
   const x = ui.sp;
@@ -164,7 +187,18 @@ function spotifySetupHTML() {
   return h;
 }
 
+function joinFormHTML() {
+  const j = ui.join;
+  return `<div><label for="jcode">Raumcode</label>
+      <input id="jcode" type="text" data-jcode value="${esc(j.code)}" maxlength="4" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase;letter-spacing:.3em;font-weight:700"></div>
+    <div><label for="jname">Dein Name</label>
+      <input id="jname" type="text" data-jname value="${esc(j.name)}" maxlength="20" autocomplete="off"></div>
+    <div class="row"><button class="primary" data-act="join-go" style="flex:1">Beitreten</button></div>
+    ${j.msg ? `<div class="msg bad">${esc(j.msg)}</div>` : ''}`;
+}
+
 function setupHTML() {
+  const online = ui.mode === 'net';
   return `<div class="hero">${vinyl('spin', '#ff6b57')}
       <div><h1>Zeitstrahl</h1><p>Eine Platte läuft verdeckt. Leg sie an die richtige Stelle deiner Zeitleiste.</p></div></div>
     <section class="panel"><h2>Songquelle</h2>
@@ -174,14 +208,51 @@ function setupHTML() {
       </div>
       ${ui.source === 'spotify' ? spotifySetupHTML() : `<p class="hint">Erfundene Beispiel-Songs mit Testtönen (${SAMPLE_SONGS.length} Songs).</p>`}
     </section>
-    <section class="panel"><h2>Spieler</h2>
-      ${ui.names.map((n, i) => `<div class="player-in">${avatar(i, n)}<input type="text" aria-label="Spieler ${i + 1}" data-name="${i}" value="${esc(n)}"></div>`).join('')}
-      <div class="row">
-        <button data-act="addp" ${ui.names.length >= 6 ? 'disabled' : ''}>+ Spieler</button>
-        <button data-act="delp" ${ui.names.length <= 2 ? 'disabled' : ''}>− Spieler</button>
+    <section class="panel"><h2>Spielweise</h2>
+      <div class="seg">
+        <button class="tab ${online ? 'on' : ''}" data-act="mode" data-v="net">Jeder mit eigenem Gerät</button>
+        <button class="tab ${online ? '' : 'on'}" data-act="mode" data-v="local">Alle an einem Gerät</button>
       </div>
+      ${online
+        ? `<p class="hint">Dieses Gerät ist der DJ. Die Mitspieler melden sich mit einem Code auf ihrem Handy an.</p>
+           <div class="row"><button class="primary" data-act="host-open" ${sourceReady() ? '' : 'disabled'} style="flex:1;min-height:60px;font-size:1.2rem">Raum öffnen</button></div>`
+        : `${ui.names.map((n, i) => `<div class="player-in">${avatar(i, n)}<input type="text" aria-label="Spieler ${i + 1}" data-name="${i}" value="${esc(n)}"></div>`).join('')}
+           <div class="row">
+             <button data-act="addp" ${ui.names.length >= 6 ? 'disabled' : ''}>+ Spieler</button>
+             <button data-act="delp" ${ui.names.length <= 2 ? 'disabled' : ''}>− Spieler</button>
+           </div>
+           <div class="row"><button class="primary" data-act="start" ${canStart() ? '' : 'disabled'} style="flex:1;min-height:60px;font-size:1.2rem">Spiel starten</button></div>`}
     </section>
-    <div class="row"><button class="primary" data-act="start" ${canStart() ? '' : 'disabled'} style="flex:1;min-height:60px;font-size:1.2rem">Spiel starten</button></div>`;
+    <section class="panel"><h2>Als Spieler beitreten</h2>${joinFormHTML()}</section>`;
+}
+
+function lobbyHTML() {
+  const r = ui.room;
+  const n = r.players.length;
+  const ready = n >= 2 && songsForGame().length >= n + 1 && (ui.source === 'tones' || !!sp.getDevice());
+  return `<div class="panel"><h2>Raum geöffnet</h2>
+      <p class="hint">Mitspieler öffnen <code>${esc(location.origin + location.pathname)}</code> und tippen diesen Code, oder nutzen diesen Link:</p>
+      <div class="code" aria-label="Raumcode">${esc(r.code)}</div>
+      <p class="hint" style="text-align:center"><code>${esc(joinLink())}</code></p>
+      ${r.status ? `<div class="msg">${esc(r.status)}</div>` : ''}</div>
+    <section class="panel"><h2>Spieler (${n}/6)</h2>
+      <div class="plist">${r.players.map((p, i) => `<div class="pl">${avatar(i, p.name)}<b style="flex:1">${esc(p.name)}</b>
+        <span class="dot ${room && room.online(p.pid) ? '' : 'off'}" title="${room && room.online(p.pid) ? 'verbunden' : 'getrennt'}"></span>
+        <button data-act="kick" data-pid="${esc(p.pid)}" aria-label="Entfernen" style="min-height:36px;padding:4px 10px">✕</button></div>`).join('') || '<p class="hint">Noch niemand da. Warte auf die Mitspieler …</p>'}</div>
+    </section>
+    <div class="row"><button class="primary" data-act="start" ${ready ? '' : 'disabled'} style="flex:1;min-height:60px;font-size:1.2rem">Spiel starten</button>
+      <button data-act="closeroom">Raum schließen</button></div>
+    ${ready ? '' : `<p class="hint">Zum Start braucht es mindestens 2 Spieler${ui.source === 'spotify' && !sp.getDevice() ? ' und ein gewähltes Spotify-Gerät' : ''}.</p>`}`;
+}
+
+function playerHTML() {
+  const j = ui.join;
+  if (!j.active) return `<section class="panel"><h2>Als Spieler beitreten</h2>${joinFormHTML()}</section>`;
+  if (state) return fieldHTML();
+  return `<div class="hero">${vinyl('spin', '#ffc233')}<div><h1>${j.connected ? 'Du bist drin' : 'Verbinde …'}</h1>
+      <p>${j.connected ? 'Warte, bis der DJ das Spiel startet.' : esc(j.msg || 'Einen Moment …')}</p></div></div>
+    ${j.lobby.length ? `<section class="panel"><h2>Im Raum</h2><div class="plist">${j.lobby.map((n, i) => `<div class="pl">${avatar(i, n)}<b>${esc(n)}</b></div>`).join('')}</div></section>` : ''}
+    ${j.msg && j.connected ? `<div class="msg bad">${esc(j.msg)}</div>` : ''}`;
 }
 
 function djHTML() {
@@ -221,8 +292,10 @@ function boardHTML(s) {
   const t = s.teams[s.active];
   const tl = t.timeline;
   const interactive = s.phase === 'listen' || s.phase === 'challenge';
+  const mine = ui.role === 'local' || (ui.role === 'player' && ui.me === s.active);
+  const canChallenge = ui.role === 'local' || (ui.role === 'player' && ui.challengeTeam === ui.me);
   const mode =
-    s.phase === 'listen' ? 'place' : s.phase === 'challenge' && !s.challenge && ui.challengeTeam !== null ? 'challenge' : null;
+    s.phase === 'listen' ? (mine ? 'place' : null) : s.phase === 'challenge' && !s.challenge && ui.challengeTeam !== null && canChallenge ? 'challenge' : null;
   let track = '';
   for (let i = 0; i <= tl.length; i++) {
     track += interactive ? slotHTML(i, mode, s) : '<span class="gap"><i class="tick"></i></span>';
@@ -264,51 +337,104 @@ function resultHTML(s) {
   return h;
 }
 
+function claimHTML(s) {
+  const sk = s.skipped;
+  if (!sk || s.phase === 'ended') return '';
+  const role = ui.role;
+  const me = role === 'player' ? ui.me : -1;
+  const ctl = role !== 'player';
+  const by = esc(s.teams[sk.by].name);
+  const disc = `<span style="width:34px;flex:none">${vinyl('', '#ff7ab8', true)}</span>`;
+  if (!sk.claim) {
+    const cands =
+      role === 'local' ? s.teams.filter((x) => x.id !== sk.by && x.tokens >= 1)
+      : role === 'player' ? s.teams.filter((x) => x.id === me && x.id !== sk.by && x.tokens >= 1)
+      : [];
+    return `<div class="msg claim">${disc}<span>${by} hat einen Song übersprungen. Wer Titel und Interpret kennt, kann ihn für 1 Token ergattern.</span></div>
+      ${cands.length ? `<div class="row">${cands.map((x) => `<button data-act="claim" data-t="${x.id}">${avatar(x.id, x.name)}Song ergattern${role === 'local' ? `: ${esc(x.name)}` : ''} (1 Token)</button>`).join('')}</div>` : ''}`;
+  }
+  const who = esc(s.teams[sk.claim.team].name);
+  const song = s.songs[sk.id];
+  if (sk.claim.ok === null) {
+    return `<div class="msg claim">${disc}<span>${who} versucht, den übersprungenen Song zu nennen (Titel und Interpret).</span></div>
+      ${ctl && song ? `<div class="panel"><p class="hint">Nur für den DJ: Hat ${who} es richtig genannt?</p>
+        <div><b>${esc(song.title)}</b> · ${esc(song.artist)} · ${song.year}</div>
+        <div class="row"><button class="primary" data-act="claimok">Richtig</button><button data-act="claimno">Falsch</button></div></div>` : ''}`;
+  }
+  const info = song ? ` Der Song war „${esc(song.title)}“ von ${esc(song.artist)} (${song.year}).` : '';
+  return sk.claim.ok
+    ? `<div class="msg ok">${I.ok}<span>${who} hat den übersprungenen Song erraten und bekommt die Karte.${info}</span></div>`
+    : `<div class="msg bad">${I.bad}<span>${who} lag falsch. Der übersprungene Song verfällt.${info}</span></div>`;
+}
+
 function fieldHTML() {
   const s = state;
   const t = s.teams[s.active];
+  const role = ui.role;
+  const me = role === 'player' ? ui.me : -1;
+  const iAmActive = role === 'local' || me === s.active;
+  const ctl = role !== 'player'; // dieses Gerät darf aufdecken und weiterschalten
+  const name = esc(t.name);
   let h = scoreHTML(s);
 
   if (s.phase === 'ended') {
+    const won = s.winner !== null && s.teams[s.winner].timeline.length >= WIN_CARDS;
     const w = s.winner === null ? 'Unentschieden' : `${esc(s.teams[s.winner].name)} gewinnt`;
-    return h + `<div class="msg win">${I.trophy}<span>Alle Songs gespielt: ${w}.</span></div><div class="row"><button class="primary" data-act="reset">Neue Partie</button></div>`;
+    const lastClaim = s.skipped && s.skipped.claim && s.skipped.claim.ok !== null ? claimHTML({ ...s, phase: 'x' }) : '';
+    return h + lastClaim + `<div class="msg win">${I.trophy}<span>${won ? `${w} mit ${WIN_CARDS} Karten!` : `Alle Songs gespielt: ${w}.`}</span></div>${ctl ? '<div class="row"><button class="primary" data-act="reset">Neue Partie</button></div>' : ''}`;
   }
 
+  h += claimHTML(s);
+
+  const title = role === 'player' && iAmActive ? 'Du bist dran' : `${name} ist dran`;
   if (s.phase === 'listen' || s.phase === 'challenge') {
+    const sub =
+      s.phase === 'challenge' ? 'Position gesetzt.'
+      : role === 'local' ? 'Platte im DJ-Modus abspielen, zuhören und ein Feld auf der Zeitleiste wählen.'
+      : role === 'host' ? `Platte im DJ-Modus abspielen. ${name} wählt auf dem eigenen Gerät.`
+      : iAmActive ? 'Hör zu und wähle ein Feld auf deiner Zeitleiste.'
+      : `Hör zu. ${name} legt die Platte gleich ab.`;
     h += `<div class="stage"><div class="mystery ${ui.playing ? 'spin' : ''}">${vinyl('', pc(s.active), true)}</div>
-      <div><h2>${esc(t.name)} ist dran</h2><p class="sub">${s.phase === 'listen' ? 'Platte im DJ-Modus abspielen, zuhören und ein Feld auf der Zeitleiste wählen.' : 'Position gesetzt.'}</p></div></div>`;
+      <div><h2>${title}</h2><p class="sub">${sub}</p></div></div>`;
   } else {
-    h += `<h2 style="font-size:1.5rem">${esc(t.name)} ist dran</h2>`;
+    h += `<h2 style="font-size:1.5rem">${title}</h2>`;
   }
 
   if (s.phase === 'listen') {
     h += boardHTML(s);
-    h += `<div class="row"><button data-act="skip" ${t.tokens < 1 ? 'disabled' : ''}>Song überspringen (1 Token)</button></div>`;
+    if (role === 'local' || (role === 'player' && iAmActive)) {
+      h += `<div class="row"><button data-act="skip" ${t.tokens < 1 ? 'disabled' : ''}>Song überspringen (1 Token)</button></div>`;
+    }
   } else if (s.phase === 'challenge') {
     h += boardHTML(s);
     if (!s.challenge) {
-      const others = s.teams.filter((x) => x.id !== s.active && x.tokens >= 1);
+      const others =
+        role === 'local' ? s.teams.filter((x) => x.id !== s.active && x.tokens >= 1)
+        : role === 'player' ? s.teams.filter((x) => x.id === me && x.id !== s.active && x.tokens >= 1)
+        : [];
       if (ui.challengeTeam !== null) h += `<p class="hint">${esc(s.teams[ui.challengeTeam].name)}: ein anderes Feld wählen.</p>`;
-      else h += `<p class="hint">Ein Gegner kann jetzt mit 1 Token Einspruch erheben.</p>`;
+      else h += `<p class="hint">${others.length || role === 'host' ? 'Ein Gegner kann jetzt mit 1 Token Einspruch erheben.' : 'Warte auf das Aufdecken.'}</p>`;
       h += `<div class="row">${others
         .map(
           (x) =>
-            `<button class="tab ${ui.challengeTeam === x.id ? 'on' : ''}" data-act="chteam" data-t="${x.id}">${avatar(x.id, x.name)}Einspruch: ${esc(x.name)} (1 Token)</button>`
+            `<button class="tab ${ui.challengeTeam === x.id ? 'on' : ''}" data-act="chteam" data-t="${x.id}">${avatar(x.id, x.name)}Einspruch${role === 'local' ? `: ${esc(x.name)}` : ''} (1 Token)</button>`
         )
         .join('')}</div>`;
     } else {
       h += `<p class="hint">Einspruch von ${esc(s.teams[s.challenge.team].name)} ist gesetzt.</p>`;
     }
-    h += `<div class="row"><button class="primary" data-act="reveal" style="flex:1;min-height:60px;font-size:1.2rem">Aufdecken</button></div>`;
+    if (ctl) h += `<div class="row"><button class="primary" data-act="reveal" style="flex:1;min-height:60px;font-size:1.2rem">Aufdecken</button></div>`;
   } else if (s.phase === 'revealed') {
     const song = s.songs[s.current];
     h += `<div class="reveal" style="--c:var(${decadeVar(song.year)})"><div class="y">${song.year}</div><div class="t">${esc(song.title)}</div><div class="a">${esc(song.artist)}</div></div>`;
     h += resultHTML(s);
     h += boardHTML(s);
-    h += `<div class="row">
-      <button data-act="naming" ${s.namingConfirmed ? 'disabled' : ''}>Titel &amp; Interpret richtig genannt? (+1 Token für ${esc(t.name)})</button>
+    if (ctl) {
+      h += `<div class="row">
+      <button data-act="naming" ${s.namingConfirmed ? 'disabled' : ''}>Titel &amp; Interpret richtig genannt? (+1 Token für ${name})</button>
       ${s.winner === null ? '<button class="primary" data-act="nextfield">Nächster Song</button>' : '<button class="primary" data-act="reset">Neue Partie</button>'}
     </div>`;
+    } else if (s.winner === null) h += '<p class="hint">Warte auf den nächsten Song.</p>';
   }
   return h;
 }
@@ -317,9 +443,149 @@ function render() {
   const old = document.getElementById('track');
   const left = old ? old.scrollLeft : 0;
   renderBar();
-  $('#app').innerHTML = !state ? setupHTML() : ui.view === 'dj' ? djHTML() : fieldHTML();
+  $('#app').innerHTML =
+    ui.role === 'player' ? playerHTML()
+    : !state ? (ui.role === 'host' ? lobbyHTML() : setupHTML())
+    : ui.view === 'dj' ? djHTML() : fieldHTML();
   const nu = document.getElementById('track');
   if (nu) nu.scrollLeft = left;
+}
+
+/* ---------- Mehrgeräte-Modus ---------- */
+
+function perform(a) {
+  if (ui.role === 'player') {
+    if (conn) conn.send({ t: 'act', a });
+    ui.challengeTeam = null;
+    render();
+  } else dispatch(a.type === 'SKIP' ? { ...a, r: Math.random() } : a);
+}
+
+const persistRoom = () =>
+  store.set('zs-room', ui.room.code ? { code: ui.room.code, players: ui.room.players.map(({ pid, name }) => ({ pid, name })) } : null);
+
+function pushAll() {
+  if (!room) return;
+  room.each((pid) => {
+    const idx = ui.room.players.findIndex((x) => x.pid === pid);
+    return state
+      ? { t: 'view', s: viewFor(state), you: idx }
+      : { t: 'lobby', names: ui.room.players.map((x) => x.name), you: idx };
+  });
+}
+
+function openRoom(code, retries = 4) {
+  ui.role = 'host';
+  ui.room.code = code;
+  ui.room.status = 'Verbinde mit dem Vermittler …';
+  persistRoom();
+  render();
+  room = net.hostRoom(code, {
+    onOpen: () => { ui.room.status = ''; render(); },
+    onError: (e) => {
+      if (e.type === 'unavailable-id' && retries > 0) {
+        try { room.close(); } catch {}
+        setTimeout(() => openRoom(code, retries - 1), 2500);
+      } else {
+        ui.room.status = `Verbindung zum Vermittler fehlgeschlagen (${e.type || 'Fehler'}). Internet prüfen.`;
+        render();
+      }
+    },
+    onJoin: (pid, name) => {
+      let p = ui.room.players.find((x) => x.pid === pid);
+      if (!p) {
+        if (state) return room.send(pid, { t: 'err', msg: 'Das Spiel läuft schon.', fatal: true });
+        if (ui.room.players.length >= 6) return room.send(pid, { t: 'err', msg: 'Der Raum ist voll.', fatal: true });
+        p = { pid, name: name || `Spieler ${ui.room.players.length + 1}` };
+        ui.room.players.push(p);
+        persistRoom();
+      }
+      pushAll();
+      render();
+    },
+    onMessage: (pid, m) => {
+      if (m.t !== 'act' || !state) return;
+      const a = playerAction(state, ui.room.players.findIndex((x) => x.pid === pid), m.a);
+      if (!a) return;
+      if (a.type === 'SKIP') a.r = Math.random();
+      dispatch(a);
+    },
+    onLeave: () => { render(); },
+  });
+}
+
+function closeRoom() {
+  try { room && room.close(); } catch {}
+  room = null;
+  ui.room = { code: '', players: [], status: '' };
+  persistRoom();
+  ui.role = 'local';
+  state = null;
+  save();
+  render();
+}
+
+function joinGame(code, name) {
+  ui.role = 'player';
+  state = null;
+  const pid = store.get('zs-pid') || (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
+  store.set('zs-pid', pid);
+  ui.join = { ...ui.join, code, name, msg: 'Verbinde …', active: true, connected: false, lobby: [] };
+  store.set('zs-join', { code, name });
+  if (conn) conn.close();
+  let everOpen = false;
+  const c = (conn = net.joinRoom(code, {
+    pid,
+    name,
+    onOpen: () => { everOpen = true; ui.join.connected = true; ui.join.msg = ''; render(); },
+    onClose: () => {
+      ui.join.connected = false;
+      ui.join.msg = 'Verbindung getrennt. Verbinde neu …';
+      render();
+      setTimeout(() => conn === c && c.reconnect(), 3000);
+    },
+    onError: (e) => {
+      if (e.type === 'peer-unavailable' && !everOpen) {
+        leaveGame(false);
+        ui.join.msg = 'Diesen Raum gibt es nicht. Code prüfen.';
+      } else {
+        ui.join.msg = 'Verbindungsproblem (' + (e.type || 'Fehler') + '). Verbinde neu …';
+        setTimeout(() => conn === c && c.reconnect(), 3000);
+      }
+      render();
+    },
+    onData: (m) => {
+      if (m.t === 'view') {
+        const prev = state;
+        state = m.s;
+        ui.me = m.you;
+        if (!prev || prev.phase !== m.s.phase || m.s.challenge) ui.challengeTeam = null;
+        ui.join.connected = true;
+        ui.join.msg = '';
+      } else if (m.t === 'lobby') {
+        state = null;
+        ui.me = m.you;
+        ui.join.lobby = m.names;
+        ui.join.connected = true;
+        ui.join.msg = '';
+      } else if (m.t === 'err') {
+        ui.join.msg = m.msg;
+        if (m.fatal) leaveGame(false);
+      }
+      render();
+    },
+  }));
+  render();
+}
+
+function leaveGame(clearName = true) {
+  if (conn) conn.close();
+  conn = null;
+  store.set('zs-join', null);
+  state = null;
+  ui.me = null;
+  ui.join = { ...ui.join, active: false, connected: false, lobby: [], msg: clearName ? '' : ui.join.msg };
+  render();
 }
 
 /* ---------- Ereignisse ---------- */
@@ -332,10 +598,12 @@ document.addEventListener('click', (e) => {
   switch (act) {
     case 'view': ui.view = el.dataset.v; render(); break;
     case 'start': {
-      const names = [...document.querySelectorAll('[data-name]')].map((x, k) => x.value.trim() || `Spieler ${k + 1}`);
-      ui.names = names;
+      const names = ui.role === 'host'
+        ? ui.room.players.map((p) => p.name)
+        : [...document.querySelectorAll('[data-name]')].map((x, k) => x.value.trim() || `Spieler ${k + 1}`);
+      if (ui.role !== 'host') ui.names = names;
       const rands = Array.from({ length: names.length + 1 }, Math.random);
-      dispatch({ type: 'START', songs: ui.source === 'spotify' ? ui.sp.songs : SAMPLE_SONGS, teamNames: names, rands });
+      dispatch({ type: 'START', songs: songsForGame(), teamNames: names, rands });
       ui.view = 'field';
       render();
       break;
@@ -348,16 +616,16 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'scroll': { const tr = document.getElementById('track'); if (tr) tr.scrollBy({ left: Number(el.dataset.d) * 280, behavior: 'smooth' }); break; }
-    case 'place': dispatch({ type: 'PLACE', slot: i }); break;
+    case 'place': perform({ type: 'PLACE', slot: i }); break;
     case 'chteam': ui.challengeTeam = ui.challengeTeam === Number(el.dataset.t) ? null : Number(el.dataset.t); render(); break;
     case 'challenge': {
       const team = ui.challengeTeam;
-      dispatch({ type: 'CHALLENGE', team, slot: i });
+      perform({ type: 'CHALLENGE', team, slot: i });
       break;
     }
     case 'reveal': dispatch({ type: 'REVEAL' }); break;
     case 'naming': dispatch({ type: 'CONFIRM_NAMING' }); break;
-    case 'skip': dispatch({ type: 'SKIP', r: Math.random() }); break;
+    case 'skip': perform({ type: 'SKIP' }); break;
     case 'nextfield': dispatch({ type: 'NEXT', r: Math.random() }); break;
     case 'play': setMediaSession(); playCurrent(); break;
     case 'pause': pauseCurrent(); break;
@@ -384,13 +652,40 @@ document.addEventListener('click', (e) => {
     case 'reset':
       if (window.confirm('Partie wirklich beenden und neu starten?')) {
         audio.pause();
+        sp.pause().catch(() => {});
         state = null;
         loadedId = null;
+        ui.playing = false;
         ui.view = 'field';
         save();
+        if (ui.role === 'host') pushAll();
         render();
       }
       break;
+    case 'claim': perform({ type: 'CLAIM', team: Number(el.dataset.t) }); break;
+    case 'claimok': dispatch({ type: 'RESOLVE_CLAIM', ok: true }); break;
+    case 'claimno': dispatch({ type: 'RESOLVE_CLAIM', ok: false }); break;
+    case 'mode': ui.mode = el.dataset.v; render(); break;
+    case 'host-open': openRoom(newCode()); break;
+    case 'closeroom':
+      if (window.confirm('Raum wirklich schließen?')) closeRoom();
+      break;
+    case 'kick':
+      ui.room.players = ui.room.players.filter((p) => p.pid !== el.dataset.pid);
+      if (room) room.send(el.dataset.pid, { t: 'err', msg: 'Du wurdest entfernt.', fatal: true });
+      persistRoom();
+      pushAll();
+      render();
+      break;
+    case 'join-go': {
+      const code = cleanCode(ui.join.code);
+      const name = ui.join.name.trim();
+      if (code.length !== 4) { ui.join.msg = 'Der Raumcode hat 4 Buchstaben.'; render(); break; }
+      if (!name) { ui.join.msg = 'Bitte einen Namen eingeben.'; render(); break; }
+      joinGame(code, name);
+      break;
+    }
+    case 'leave': leaveGame(); break;
   }
 });
 
@@ -413,12 +708,34 @@ async function refreshDevices() {
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t.matches('[data-name]')) ui.names[Number(t.dataset.name)] = t.value;
+  else if (t.matches('[data-jcode]')) { ui.join.code = cleanCode(t.value); t.value = ui.join.code; }
+  else if (t.matches('[data-jname]')) ui.join.name = t.value;
   else if (t.matches('[data-cid]')) sp.setClientId(t.value);
   else if (t.matches('[data-pl]')) ui.sp.plUrl = t.value;
 });
 document.addEventListener('change', (e) => {
   if (e.target.matches('[data-dev]')) { sp.setDevice(e.target.value); render(); }
 });
+
+(function boot() {
+  const url = new URLSearchParams(location.search);
+  const roomCode = cleanCode(url.get('raum'));
+  const savedRoom = store.get('zs-room');
+  const savedJoin = store.get('zs-join');
+  if (roomCode) {
+    ui.role = 'player';
+    state = null;
+    ui.join.code = roomCode;
+    if (savedJoin && savedJoin.code === roomCode) joinGame(roomCode, savedJoin.name);
+  } else if (savedRoom) {
+    ui.room.players = savedRoom.players.map((p) => ({ ...p }));
+    openRoom(savedRoom.code);
+  } else if (savedJoin) {
+    ui.role = 'player';
+    state = null;
+    joinGame(savedJoin.code, savedJoin.name);
+  }
+})();
 
 syncAudio();
 setMediaSession();

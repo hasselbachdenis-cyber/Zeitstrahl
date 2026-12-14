@@ -19,6 +19,13 @@ export function isCorrectSlot(years, slot, year) {
 export const poolOf = (s) => Object.keys(s.songs).filter((id) => !s.played.includes(id));
 const yearsOf = (s, t) => s.teams[t].timeline.map((id) => s.songs[id].year);
 
+function insertByYear(s, team, id) {
+  const tl = s.teams[team].timeline;
+  let idx = tl.findIndex((x) => s.songs[x].year > s.songs[id].year);
+  if (idx < 0) idx = tl.length;
+  tl.splice(idx, 0, id);
+}
+
 function finish(s) {
   s.phase = 'ended';
   s.current = null;
@@ -58,6 +65,7 @@ function start({ songs, teamNames, rands = [] }) {
     result: null,
     namingConfirmed: false,
     winner: null,
+    skipped: null,
   };
   for (const x of songs) {
     s.songs[String(x.id)] = { id: String(x.id), title: x.title, artist: x.artist, year: x.year, ...(x.uri ? { uri: x.uri } : {}) };
@@ -91,6 +99,7 @@ export function reduce(state, action) {
       if (state.phase !== 'listen' || state.teams[state.active].tokens < 1) return state;
       const s = clone(state);
       s.teams[s.active].tokens -= 1;
+      s.skipped = { id: s.current, by: s.active, claim: null }; // andere dürfen ihn für 1 Token ergattern
       return draw(s, action.r);
     }
 
@@ -122,10 +131,7 @@ export function reduce(state, action) {
         s.teams[a].timeline.splice(s.placement, 0, s.current);
         awardedTo = a;
       } else if (challengerCorrect) {
-        const tl = s.teams[s.challenge.team].timeline;
-        let idx = tl.findIndex((id) => s.songs[id].year > song.year);
-        if (idx < 0) idx = tl.length;
-        tl.splice(idx, 0, s.current);
+        insertByYear(s, s.challenge.team, s.current);
         awardedTo = s.challenge.team;
       }
       s.result = { activeCorrect, challengerCorrect, awardedTo };
@@ -143,10 +149,41 @@ export function reduce(state, action) {
       return s;
     }
 
+    case 'CLAIM': {
+      // Ein anderer Spieler setzt 1 Token, um den übersprungenen Song zu ergattern (nur ein Versuch).
+      const sk = state.skipped;
+      if (!sk || sk.claim || state.phase === 'ended') return state;
+      const t = action.team;
+      if (!Number.isInteger(t) || !state.teams[t] || t === sk.by || state.teams[t].tokens < 1) return state;
+      const s = clone(state);
+      s.teams[t].tokens -= 1; // in jedem Fall verbraucht
+      s.skipped.claim = { team: t, ok: null };
+      return s;
+    }
+
+    case 'RESOLVE_CLAIM': {
+      // Der DJ entscheidet, ob Titel und Interpret richtig genannt wurden.
+      const sk = state.skipped;
+      if (!sk || !sk.claim || sk.claim.ok !== null) return state;
+      const s = clone(state);
+      const ok = !!action.ok;
+      s.skipped.claim.ok = ok;
+      if (ok) {
+        const team = s.skipped.claim.team;
+        insertByYear(s, team, s.skipped.id);
+        if (s.teams[team].timeline.length >= WIN_CARDS) {
+          finish(s);
+          s.winner = team;
+        }
+      }
+      return s;
+    }
+
     case 'NEXT': {
       if (state.phase !== 'revealed' || state.winner !== null) return state;
       const s = clone(state);
       s.active = (s.active + 1) % s.teams.length;
+      s.skipped = null;
       return draw(s, action.r);
     }
 

@@ -194,3 +194,62 @@ test('Zustand übersteht JSON (Neuladen)', () => {
   const again = JSON.parse(JSON.stringify(s));
   assert.deepEqual(reduce(again, { type: 'REVEAL' }), reduce(s, { type: 'REVEAL' }));
 });
+
+// ---- Übersprungenen Song ergattern ----
+const skipGame = () => {
+  let s = game([1980, 1960, 1990, 2000, 2010]);
+  s = reduce(s, { type: 'SKIP', r: 0 });
+  return s;
+};
+
+test('Skip merkt sich den Song; Gegner ergattert ihn mit richtiger Antwort: Token weg, Karte sortiert', () => {
+  let s = skipGame();
+  assert.equal(s.skipped.id, 's2');
+  assert.equal(s.skipped.by, 0);
+  s = reduce(s, { type: 'CLAIM', team: 1 });
+  assert.equal(s.teams[1].tokens, START_TOKENS - 1);
+  assert.equal(s.skipped.claim.ok, null);
+  s = reduce(s, { type: 'RESOLVE_CLAIM', ok: true });
+  assert.deepEqual(s.teams[1].timeline, ['s1', 's2']); // 1960, 1990
+  assert.equal(s.skipped.claim.ok, true);
+});
+
+test('Ergattern: falsch genannt -> Token trotzdem weg, keine Karte', () => {
+  let s = skipGame();
+  s = reduce(reduce(s, { type: 'CLAIM', team: 1 }), { type: 'RESOLVE_CLAIM', ok: false });
+  assert.equal(s.teams[1].tokens, START_TOKENS - 1);
+  assert.equal(s.teams[1].timeline.length, 1);
+  assert.equal(s.skipped.claim.ok, false);
+});
+
+test('Ergattern: ungültig ohne Skip, für den Überspringer, ohne Token, zweiter Versuch, doppelt auflösen', () => {
+  const plain = game([1980, 1960, 1990, 2000]);
+  assert.equal(reduce(plain, { type: 'CLAIM', team: 1 }), plain);
+  let s = skipGame();
+  assert.equal(reduce(s, { type: 'CLAIM', team: 0 }), s);
+  const broke = JSON.parse(JSON.stringify(s));
+  broke.teams[1].tokens = 0;
+  assert.equal(reduce(broke, { type: 'CLAIM', team: 1 }), broke);
+  assert.equal(reduce(s, { type: 'RESOLVE_CLAIM', ok: true }), s); // noch kein Versuch
+  s = reduce(s, { type: 'CLAIM', team: 1 });
+  assert.equal(reduce(s, { type: 'CLAIM', team: 1 }), s);
+  s = reduce(s, { type: 'RESOLVE_CLAIM', ok: true });
+  assert.equal(reduce(s, { type: 'RESOLVE_CLAIM', ok: true }), s);
+});
+
+test('Ergattern bleibt bis zum nächsten Song möglich und wird danach gelöscht', () => {
+  let s = skipGame();
+  s = reduce(reduce(s, { type: 'PLACE', slot: 0 }), { type: 'REVEAL' });
+  assert.ok(reduce(s, { type: 'CLAIM', team: 1 }) !== s, 'auch nach dem Aufdecken');
+  s = reduce(s, { type: 'NEXT', r: 0 });
+  assert.equal(s.skipped, null);
+});
+
+test('Ergattern der 10. Karte beendet das Spiel mit Sieg', () => {
+  let s = skipGame();
+  s.teams[1].timeline = Array.from({ length: WIN_CARDS - 1 }, (_, i) => 'z' + i);
+  for (const id of s.teams[1].timeline) s.songs[id] = mk(id, 1900 + Number(id.slice(1)));
+  s = reduce(reduce(s, { type: 'CLAIM', team: 1 }), { type: 'RESOLVE_CLAIM', ok: true });
+  assert.equal(s.winner, 1);
+  assert.equal(s.phase, 'ended');
+});
