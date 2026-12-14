@@ -1,0 +1,23 @@
+// Erfundene Beispieldaten für den Prototyp (keine echten Songs). 1984 kommt doppelt vor (Gleichstand-Test).
+export const SAMPLE_SONGS = [
+  ['Morgenrot im Tal', 'Die Beispielband', 1962],
+  ['Papierschiff', 'Lena Teststein', 1967],
+  ['Blaue Stunde', 'Kapelle Nordlicht', 1971],
+  ['Funkenflug', 'Rosa Probe & Co.', 1974],
+  ['Nachtzug nach Nirgendwo', 'Der Muster-Chor', 1977],
+  ['Glasperlen', 'Max Platzhalter', 1979],
+  ['Sommerregen', 'Trio Dummy', 1981],
+  ['Neonlicht', 'Anna Attrappe', 1984],
+  ['Echo der Stadt', 'Quartett Fiktiv', 1984],
+  ['Tanz auf Zeit', 'Die Kulissen', 1987],
+  ['Wolkenkratzer', 'Ben Beispiel', 1990],
+  ['Schwarzweiß', 'Ensemble Leerlauf', 1993],
+  ['Kometenstaub', 'Mia Modell', 1996],
+  ['Zwischenzeit', 'Die Platzhalter', 1999],
+  ['Digitale Liebe', 'Pia Prototyp', 2001],
+  ['Horizontlinie', 'Band Entwurf', 2004],
+  ['Seifenblasen', 'Tom Testament', 2008],
+  ['Lichtjahre', 'Duo Versuch', 2011],
+  ['Stille Post', 'Kira Konzept', 2015],
+  ['Endlosschleife', 'Die Skizzen', 2019],
+].map(([title, artist, year], i) => ({ id: 's' + String(i + 1).padStart(2, '0'), title, artist, year }));
