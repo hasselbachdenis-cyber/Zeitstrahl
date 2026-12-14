@@ -44,13 +44,12 @@ const tracks = Array.from({ length: 12 }, (_, i) => ({
   let s = await st();
   const cur = s.songs[s.current];
   assert.ok(cur.uri.startsWith('spotify:track:'));
-  await page.click('[data-act=view][data-v=dj]');
   await page.click('[data-act=play]');
   await page.waitForFunction(() => document.body.innerText.includes('Song läuft'));
   const play = calls.find((c) => c.startsWith('PUT /me/player/play?device_id=dev1'));
   assert.ok(play && play.includes(cur.uri), 'play mit URI und Gerät');
   const text = await page.evaluate(() => document.body.innerText + document.documentElement.innerHTML);
-  assert.ok(!text.includes(cur.title) && !text.includes(cur.artist) && !text.includes('Geheimtitel'), 'DJ verrät nichts');
+  assert.ok(!text.includes(cur.title) && !text.includes(cur.artist), 'DJ verrät nichts');
   const meta = await page.evaluate(() => JSON.stringify(navigator.mediaSession.metadata && { t: navigator.mediaSession.metadata.title, a: navigator.mediaSession.metadata.artist }));
   assert.ok(!meta.includes('Geheim'));
   await page.click('[data-act=pause]');

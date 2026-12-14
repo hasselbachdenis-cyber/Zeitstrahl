@@ -33,16 +33,12 @@ async function run(name, viewport) {
   let s = await st(page);
   let cur = s.songs[s.current];
   assert.deepEqual(await leaks(page, cur), [], name + ': Spielfeld verrät Song');
-  await page.click('[data-act=view][data-v=dj]');
-  assert.deepEqual(await leaks(page, cur), [], name + ': DJ verrät Song');
-  const djButtons = await page.$$eval('#app button', (b) => b.map((x) => x.textContent.trim()));
-  assert.ok(djButtons.some((t) => t.includes('Play')) && djButtons.some((t) => t.includes('Pause')) && djButtons.some((t) => t.includes('Nächster')));
-  assert.equal(djButtons.length, 3, 'DJ nur 3 Tasten');
+  const bar = await page.$$eval('.djbar button', (b) => b.map((x) => x.textContent.trim()));
+  assert.equal(bar.length, 3, 'DJ-Leiste hat 3 Tasten');
+  assert.ok(bar[0].includes('Play') && bar[1].includes('Pause') && bar[2].includes('Nächster'));
   await page.click('[data-act=play]');
   await page.waitForTimeout(300);
-  assert.ok(await page.evaluate(() => !document.querySelector('audio') || true));
-  assert.deepEqual(await leaks(page, cur), [], name + ': DJ beim Abspielen verrät Song');
-  await page.click('[data-act=view][data-v=field]');
+  assert.deepEqual(await leaks(page, cur), [], name + ': beim Abspielen verrät die App den Song');
 
   // Neuladen mitten im Spiel
   await page.reload();
@@ -70,7 +66,7 @@ async function run(name, viewport) {
     const body = await page.innerText('#app');
     assert.ok(body.includes(cur.title) && body.includes(String(cur.year)), name + ': Aufdecken zeigt Daten');
     if ((await st(page)).winner !== null) break;
-    await page.click('[data-act=nextfield]');
+    await page.click('[data-act=next]');
   }
   s = await st(page);
   assert.equal(s.winner, 0, name + ': Team 0 gewinnt');

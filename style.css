@@ -125,6 +125,14 @@ code{background:var(--ink);padding:2px 6px;border-radius:6px;word-break:break-al
 .reveal .a{opacity:.75}
 @keyframes pop{from{transform:scale(.92)}to{transform:scale(1)}}
 
+/* DJ-Leiste unter dem Spielfeld */
+.djbar{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:14px;display:flex;flex-direction:column;gap:12px}
+.djbar .status{font-family:var(--font-display);font-weight:700;font-size:1.15rem;display:flex;align-items:center;gap:12px}
+.djbar .ctrl{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.djbar .ctrl .wide{grid-column:1/-1}
+.djbar button{min-height:60px;font-weight:700}
+.djbar.playing .eq i{animation:eq .9s ease-in-out infinite}
+.djbar.playing .eq i:nth-child(2){animation-delay:.15s}.djbar.playing .eq i:nth-child(3){animation-delay:.3s}.djbar.playing .eq i:nth-child(4){animation-delay:.45s}
 /* DJ */
 .dj{display:flex;flex-direction:column;align-items:center;gap:18px;padding-top:8px}
 .dj .disc{width:min(62vw,300px);filter:drop-shadow(0 18px 40px rgba(0,0,0,.55))}

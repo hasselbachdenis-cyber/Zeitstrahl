@@ -152,10 +152,7 @@ function renderBar() {
     return;
   }
   $('#bar').innerHTML = state
-    ? `${logo}
-       <button class="tab ${ui.view === 'dj' ? 'on' : ''}" data-act="view" data-v="dj">${I.dj}DJ</button>
-       <button class="tab ${ui.view === 'field' ? 'on' : ''}" data-act="view" data-v="field">${I.board}Spielfeld</button>
-       <button data-act="reset">Neu</button>`
+    ? `${logo}<button data-act="reset">Neu</button>`
     : logo;
 }
 
@@ -256,23 +253,20 @@ function playerHTML() {
     ${j.msg && j.connected ? `<div class="msg bad">${esc(j.msg)}</div>` : ''}`;
 }
 
-function djHTML() {
+function djBlockHTML() {
   const s = state;
   const playing = ui.playing;
-  const status =
-    s.phase === 'ended' ? 'Keine Songs mehr' : s.winner !== null ? 'Spiel beendet' : playing ? 'Song läuft' : 'Pausiert';
   const canNext = s.phase === 'revealed' && s.winner === null;
-  return `<div class="dj ${playing ? 'playing' : ''}">
-    <div class="disc">${vinyl(playing ? 'spin' : '', '#ffc233', true)}</div>
+  const status = playing ? 'Song läuft' : 'Pausiert';
+  return `<section class="djbar ${playing ? 'playing' : ''}">
     <div class="status"><span class="eq"><i></i><i></i><i></i><i></i></span>${status}</div>
     <div class="ctrl">
-      <button class="primary" data-act="play" ${s.current ? '' : 'disabled'}>${I.play}Play</button>
+      <button class="${playing ? '' : 'primary'}" data-act="play" ${s.current ? '' : 'disabled'}>${I.play}Play</button>
       <button data-act="pause" ${s.current ? '' : 'disabled'}>${I.pause}Pause</button>
-      <button class="wide" data-act="next" ${canNext ? '' : 'disabled'}>${I.next}Nächster Song</button>
+      <button class="wide ${canNext ? 'primary' : ''}" data-act="next" ${canNext ? '' : 'disabled'}>${I.next}Nächster Song</button>
     </div>
     ${ui.err ? `<div class="msg bad">${esc(ui.err)}</div>` : ''}
-    <p class="hint">${canNext ? '' : 'Nächster Song ist erst nach dem Aufdecken möglich.'}</p>
-  </div>`;
+  </section>`;
 }
 
 function card(song) {
@@ -452,10 +446,11 @@ function fieldHTML() {
     if (ctl) {
       h += `<div class="row">
       <button data-act="naming" ${s.namingConfirmed ? 'disabled' : ''}>Titel &amp; Interpret richtig genannt? (+1 Token für ${name})</button>
-      ${s.winner === null ? '<button class="primary" data-act="nextfield">Nächster Song</button>' : '<button class="primary" data-act="reset">Neue Partie</button>'}
+      ${s.winner === null ? '' : '<button class="primary" data-act="reset">Neue Partie</button>'}
     </div>`;
     } else if (s.winner === null) h += '<p class="hint">Warte auf den nächsten Song.</p>';
   }
+  if (role !== 'player') h += djBlockHTML();
   return h;
 }
 
@@ -466,7 +461,7 @@ function render() {
   $('#app').innerHTML =
     ui.role === 'player' ? playerHTML()
     : !state ? (ui.role === 'host' ? lobbyHTML() : setupHTML())
-    : ui.view === 'dj' ? djHTML() : fieldHTML();
+    : fieldHTML();
   const nu = document.getElementById('track');
   if (nu) nu.scrollLeft = left;
 }
@@ -648,7 +643,6 @@ document.addEventListener('click', (e) => {
     case 'reveal': perform({ type: 'REVEAL' }); break;
     case 'naming': dispatch({ type: 'CONFIRM_NAMING' }); break;
     case 'skip': perform({ type: 'SKIP' }); break;
-    case 'nextfield': dispatch({ type: 'NEXT', r: Math.random() }); break;
     case 'play': setMediaSession(); playCurrent(); break;
     case 'pause': pauseCurrent(); break;
     case 'source':
@@ -713,7 +707,7 @@ document.addEventListener('click', (e) => {
 
 ['play', 'pause', 'ended'].forEach((ev) =>
   audio.addEventListener(ev, () => {
-    if (state && ui.view === 'dj') render();
+    if (state && ui.role !== 'player') render();
   })
 );
 

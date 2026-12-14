@@ -106,13 +106,13 @@ const ARGS = ['--disable-features=WebRtcHideLocalIpsWithMdns'];
     await act.click('#revealbtn:not([disabled])', { timeout: 10000 });
     await host.waitForFunction(() => window.__zs.state.phase === 'revealed');
     for (const p of players) await p.waitForFunction((t) => document.body.innerText.includes(t), cur.title);
-    assert.ok((await other.$$('[data-act=nextfield]')).length === 0, 'Spieler darf nicht weiterschalten');
+    assert.ok((await other.$$('[data-act=next]')).length === 0, 'Spieler darf nicht weiterschalten');
     if (turn === 2) { // Neuladen eines Spielers: Wiederverbindung
       await p2.reload();
       await p2.waitForFunction(() => window.__zs.state && window.__zs.state.teams, null, { timeout: 15000 });
       assert.ok((await p2.innerText('#app')).includes('Karten'));
     }
-    await host.click('[data-act=nextfield]');
+    await host.click('[data-act=next]');
     for (const p of players) await p.waitForFunction(() => window.__zs.state && window.__zs.state.phase === 'listen');
   }
   assert.ok(challenged);
