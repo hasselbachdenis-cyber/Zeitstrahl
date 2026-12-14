@@ -35,7 +35,7 @@ export function playerAction(state, idx, a) {
   if (!state || !a || idx < 0) return null;
   switch (a.type) {
     case 'PLACE': return idx === state.active ? { type: 'PLACE', slot: a.slot } : null;
-    case 'NEXT': return { type: 'NEXT' }; // jeder darf den nächsten Song starten
+    case 'NEXT': return idx === (state.active + 1) % state.teams.length ? { type: 'NEXT' } : null; // nur wer als Nächster dran ist
     case 'CONFIRM_NAMING': return idx !== state.active ? { type: 'CONFIRM_NAMING' } : null;
     case 'RESOLVE_CLAIM': {
       const c = state.skipped && state.skipped.claim;

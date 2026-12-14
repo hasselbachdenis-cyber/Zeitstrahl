@@ -124,7 +124,9 @@ const ARGS = ['--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-polic
     }
     // Jeder darf den nächsten Song starten: hier ein nicht aktiver Spieler
     const oldId = s.current;
-    await pages[others[0]].click('[data-act=next]');
+    const nextIdx = (s.active + 1) % 3;
+    for (const i of [0, 1, 2].filter((x) => x !== nextIdx)) assert.equal(await pages[i].isDisabled('[data-act=next]'), true, 'nur der nächste Spieler startet');
+    await pages[nextIdx].click('[data-act=next]');
     await host.waitForFunction((id) => window.__zs.state.current !== id && window.__zs.state.phase === 'listen', oldId);
     s = await S(host);
     await allPlay(s.current);

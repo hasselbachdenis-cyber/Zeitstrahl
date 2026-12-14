@@ -37,7 +37,8 @@ test('Berechtigungen: nur der aktive Spieler platziert/überspringt, Einspruch n
   assert.equal(playerAction(s, 1, { type: 'SKIP' }), null);
   assert.deepEqual(playerAction(s, 1, { type: 'CHALLENGE', team: 0, slot: 0 }), { type: 'CHALLENGE', team: 1, slot: 0 });
   assert.equal(playerAction(s, 1, { type: 'REVEAL' }), null);
-  assert.deepEqual(playerAction(s, 1, { type: 'NEXT' }), { type: 'NEXT' });
+  assert.deepEqual(playerAction(s, 1, { type: 'NEXT' }), { type: 'NEXT' }, 'Spieler 1 ist als Nächster dran');
+  assert.equal(playerAction(s, 0, { type: 'NEXT' }), null, 'der aktive Spieler startet nicht den nächsten Song');
   assert.deepEqual(playerAction(s, 1, { type: 'CONFIRM_NAMING' }), { type: 'CONFIRM_NAMING' });
   assert.equal(playerAction(s, 0, { type: 'CONFIRM_NAMING' }), null, 'der aktive Spieler bestätigt sich nicht selbst');
   assert.equal(playerAction(s, -1, { type: 'PLACE', slot: 0 }), null);

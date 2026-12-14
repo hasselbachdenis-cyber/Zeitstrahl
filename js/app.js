@@ -126,7 +126,7 @@ function dispatch(action) {
 }
 
 function nextSong() {
-  if (state && state.phase === 'revealed' && state.winner === null) perform({ type: 'NEXT' });
+  if (state && state.phase === 'revealed' && state.winner === null && (!isNet() || meIdx() === (state.active + 1) % state.teams.length)) perform({ type: 'NEXT' });
 }
 
 /* ---------- Ansichten ---------- */
@@ -287,7 +287,10 @@ function deviceSetupHTML() {
 function djBlockHTML() {
   const s = state;
   const playing = ui.playing;
-  const canNext = s.phase === 'revealed' && s.winner === null;
+  const nextIdx = (s.active + 1) % s.teams.length;
+  const mayNext = !isNet() || meIdx() === nextIdx; // nur wer als Nächster dran ist, startet den nächsten Song
+  const canNext = s.phase === 'revealed' && s.winner === null && mayNext;
+  const waitNext = s.phase === 'revealed' && s.winner === null && !mayNext;
   const status = playing ? 'Song läuft' : 'Pausiert';
   const np = !!ui.nowPlaying;
   return `<section class="djbar ${playing ? 'playing' : ''}">
@@ -297,6 +300,7 @@ function djBlockHTML() {
       <button data-act="pause" ${np ? '' : 'disabled'}>${I.pause}Pause</button>
       <button class="wide ${canNext ? 'primary' : ''}" data-act="next" ${canNext ? '' : 'disabled'}>${I.next}Nächster Song</button>
     </div>
+    ${waitNext ? `<p class="hint">${esc(s.teams[nextIdx].name)} startet den nächsten Song.</p>` : ''}
     ${ui.err ? `<div class="msg bad">${esc(ui.err)}</div>` : ''}
     ${usesSpotify() ? `<details class="dev" ${sp.getDevice() ? '' : 'open'}><summary>Dein Spotify-Gerät${sp.getDevice() ? '' : ' (bitte wählen)'}</summary>${deviceSetupHTML()}</details>` : ''}
   </section>`;
