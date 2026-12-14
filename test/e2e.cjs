@@ -20,6 +20,7 @@ const leaks = (page, song) =>
 async function run(name, viewport) {
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport });
+  await ctx.addInitScript(() => localStorage.setItem('zs-delay', '300'));
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -58,7 +59,12 @@ async function run(name, viewport) {
     const years = s.teams[s.active].timeline.map((id) => s.songs[id].year);
     let slot = 0;
     if (s.active === 0) { slot = years.filter((y) => y < cur.year).length; }
+    const wrongSlot = slot === 0 ? 1 : 0;
+    await page.click(`[data-act=place][data-i="${wrongSlot}"]`); // erst falsch, dann umentscheiden
     await page.click(`[data-act=place][data-i="${slot}"]`);
+    assert.equal((await st(page)).placement, slot, name + ': Wahl änderbar');
+    assert.equal((await st(page)).phase, 'listen');
+    await page.click('[data-act=lock]');
     assert.deepEqual(await leaks(page, cur), [], name + ': nach Platzieren verrät Song');
     await page.click('[data-act=reveal]');
     const body = await page.innerText('#app');

@@ -4,6 +4,7 @@
 
 export const WIN_CARDS = 10;
 export const START_TOKENS = 2;
+export const REVEAL_DELAY_MS = 5000; // Bedenkzeit für die anderen, bevor aufgedeckt werden darf
 
 const clone = (s) => JSON.parse(JSON.stringify(s));
 const pick = (list, r = 0) =>
@@ -40,6 +41,7 @@ function draw(s, r) {
   s.challenge = null;
   s.result = null;
   s.namingConfirmed = false;
+  s.lockedAt = null;
   const pool = poolOf(s);
   if (pool.length === 0) return finish(s);
   const id = pick(pool, r);
@@ -49,7 +51,7 @@ function draw(s, r) {
   return s;
 }
 
-function start({ songs, teamNames, rands = [] }) {
+function start({ songs, teamNames, rands = [], delay }) {
   if (!Array.isArray(songs) || !Array.isArray(teamNames)) return null;
   if (teamNames.length < 2 || teamNames.length > 6 || songs.length < teamNames.length + 1) return null;
   const s = {
@@ -66,6 +68,8 @@ function start({ songs, teamNames, rands = [] }) {
     namingConfirmed: false,
     winner: null,
     skipped: null,
+    lockedAt: null,
+    revealDelay: Number.isFinite(delay) && delay >= 0 ? delay : REVEAL_DELAY_MS,
   };
   for (const x of songs) {
     s.songs[String(x.id)] = { id: String(x.id), title: x.title, artist: x.artist, year: x.year, ...(x.uri ? { uri: x.uri } : {}) };
@@ -89,8 +93,16 @@ export function reduce(state, action) {
       if (state.phase !== 'listen') return state;
       if (!Number.isInteger(action.slot) || action.slot < 0 || action.slot > n) return state;
       const s = clone(state);
-      s.placement = action.slot;
+      s.placement = action.slot; // vorläufig: darf bis zum Festlegen geändert werden
+      return s;
+    }
+
+    case 'LOCK': {
+      // Wahl festlegen: ab jetzt läuft die Bedenkzeit für die anderen.
+      if (state.phase !== 'listen' || state.placement === null || !Number.isFinite(action.now)) return state;
+      const s = clone(state);
       s.phase = 'challenge';
+      s.lockedAt = action.now;
       return s;
     }
 
@@ -118,6 +130,8 @@ export function reduce(state, action) {
 
     case 'REVEAL': {
       if (state.phase !== 'challenge') return state;
+      const delay = state.revealDelay ?? REVEAL_DELAY_MS;
+      if (!Number.isFinite(action.now) || action.now < state.lockedAt + delay) return state; // Bedenkzeit läuft noch
       const s = clone(state);
       const a = s.active;
       const song = s.songs[s.current];

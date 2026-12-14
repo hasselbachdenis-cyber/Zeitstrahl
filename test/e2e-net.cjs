@@ -9,6 +9,7 @@ const ARGS = ['--disable-features=WebRtcHideLocalIpsWithMdns'];
   const browser = await chromium.launch({ args: ARGS });
   const mk = async (vp) => {
     const ctx = await browser.newContext({ viewport: vp });
+    await ctx.addInitScript(() => localStorage.setItem('zs-delay', '1500'));
     await ctx.addInitScript(() => localStorage.getItem('zs-peerhost') || localStorage.setItem('zs-peerhost', 'localhost:9000'));
     const page = await ctx.newPage();
     page.errors = [];
@@ -83,8 +84,18 @@ const ARGS = ['--disable-features=WebRtcHideLocalIpsWithMdns'];
     const yrs = s.teams[s.active].timeline.map((id) => s.songs[id].year);
     const slot = yrs.filter((y) => y < cur.year).length;
     const wrong = slot === 0 ? 1 : 0;
+    const wrongSlot = slot === 0 ? 1 : 0;
+    await act.click(`[data-act=place][data-i="${wrongSlot}"]`); // Wahl ändern
     await act.click(`[data-act=place][data-i="${slot}"]`);
+    await host.waitForFunction((sl) => window.__zs.state.placement === sl, slot);
+    assert.equal(await other.evaluate(() => window.__zs.state.placement), null, 'vorläufige Wahl bleibt privat');
+    assert.equal(await host.evaluate(() => window.__zs.state.phase), 'listen');
+    await act.click('[data-act=lock]');
     await host.waitForFunction(() => window.__zs.state.phase === 'challenge');
+    await act.waitForSelector('#revealbtn');
+    assert.equal(await act.isDisabled('#revealbtn'), true, 'Bedenkzeit läuft: Aufdecken gesperrt');
+    assert.equal((await host.$$('[data-act=reveal]')).length, 0, 'DJ deckt nicht auf');
+    assert.equal((await other.$$('[data-act=reveal]')).length, 0, 'andere Spieler decken nicht auf');
     if (turn === 1) { // Einspruch
       await other.waitForSelector('[data-act=chteam]');
       await other.click('[data-act=chteam]');
@@ -92,7 +103,8 @@ const ARGS = ['--disable-features=WebRtcHideLocalIpsWithMdns'];
       await host.waitForFunction(() => window.__zs.state.challenge);
       challenged = true;
     }
-    await host.click('[data-act=reveal]');
+    await act.click('#revealbtn:not([disabled])', { timeout: 10000 });
+    await host.waitForFunction(() => window.__zs.state.phase === 'revealed');
     for (const p of players) await p.waitForFunction((t) => document.body.innerText.includes(t), cur.title);
     assert.ok((await other.$$('[data-act=nextfield]')).length === 0, 'Spieler darf nicht weiterschalten');
     if (turn === 2) { // Neuladen eines Spielers: Wiederverbindung

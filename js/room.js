@@ -1,7 +1,7 @@
 // Reine Funktionen für den Mehrgeräte-Modus (getestet, ohne Netzwerk).
 
 /** Was ein Spieler-Gerät sehen darf: kein Songkatalog, kein laufender Song vor dem Aufdecken, keine Spotify-URIs. */
-export function viewFor(s) {
+export function viewFor(s, now = Date.now(), forIdx = -1) {
   if (!s) return null;
   const v = JSON.parse(JSON.stringify(s));
   const keep = new Set(v.teams.flatMap((t) => t.timeline));
@@ -12,6 +12,10 @@ export function viewFor(s) {
     v.songs[id] = { id, title: x.title, artist: x.artist, year: x.year };
   }
   v.played = [];
+  // Vorläufige Wahl sieht nur der aktive Spieler selbst.
+  if (v.phase === 'listen' && forIdx !== v.active) v.placement = null;
+  if (v.phase === 'challenge' && s.lockedAt != null) v.wait = Math.max(0, s.lockedAt + (s.revealDelay ?? 5000) - now);
+  delete v.lockedAt;
   if (v.skipped) {
     // Der übersprungene Song bleibt für Spieler verdeckt, bis der Versuch entschieden ist.
     const done = v.skipped.claim && v.skipped.claim.ok !== null;
@@ -29,6 +33,8 @@ export function playerAction(state, idx, a) {
   if (!state || !a || idx < 0) return null;
   switch (a.type) {
     case 'PLACE': return idx === state.active ? { type: 'PLACE', slot: a.slot } : null;
+    case 'LOCK': return idx === state.active ? { type: 'LOCK' } : null;
+    case 'REVEAL': return idx === state.active ? { type: 'REVEAL' } : null;
     case 'SKIP': return idx === state.active ? { type: 'SKIP' } : null;
     case 'CLAIM': return { type: 'CLAIM', team: idx };
     case 'CHALLENGE': return { type: 'CHALLENGE', team: idx, slot: a.slot };

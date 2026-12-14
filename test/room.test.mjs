@@ -21,10 +21,10 @@ test('Spieleransicht vor dem Aufdecken: kein laufender Song, keine anderen Songs
 });
 
 test('Spieleransicht nach Platzieren (Phase challenge) bleibt verdeckt, nach dem Aufdecken sichtbar', () => {
-  let s = reduce(start(), { type: 'PLACE', slot: 0 });
+  let s = reduce(reduce(start(), { type: 'PLACE', slot: 0 }), { type: 'LOCK', now: 1000 });
   const cur = s.songs[s.current];
   assert.ok(!JSON.stringify(viewFor(s)).includes(cur.title));
-  s = reduce(s, { type: 'REVEAL' });
+  s = reduce(s, { type: 'REVEAL', now: 1000 + 5000 });
   const v = viewFor(s);
   assert.equal(v.songs[s.current].title, cur.title);
   assert.ok(!JSON.stringify(v).includes('spotify:track'));
@@ -57,4 +57,19 @@ test('Spieleransicht: übersprungener Song bleibt verdeckt, bis der Versuch ents
   assert.equal(viewFor(s).songs[s.skipped.id].title, skippedSong.title);
   assert.deepEqual(playerAction(s, 1, { type: 'CLAIM' }), { type: 'CLAIM', team: 1 });
   assert.equal(playerAction(s, 1, { type: 'RESOLVE_CLAIM', ok: true }), null);
+});
+
+test('Vorläufige Wahl sieht nur der aktive Spieler; Bedenkzeit wird als Restzeit gesendet', () => {
+  let s = reduce(start(), { type: 'PLACE', slot: 1 });
+  assert.equal(viewFor(s, 0, 0).placement, 1);
+  assert.equal(viewFor(s, 0, 1).placement, null);
+  s = reduce(s, { type: 'LOCK', now: 10_000 });
+  const v = viewFor(s, 12_000, 1);
+  assert.equal(v.placement, 1);
+  assert.equal(v.wait, 3000);
+  assert.equal(viewFor(s, 99_000, 1).wait, 0);
+  assert.equal('lockedAt' in v, false);
+  assert.deepEqual(playerAction(s, 0, { type: 'REVEAL' }), { type: 'REVEAL' });
+  assert.equal(playerAction(s, 1, { type: 'REVEAL' }), null);
+  assert.equal(playerAction(s, 1, { type: 'LOCK' }), null);
 });

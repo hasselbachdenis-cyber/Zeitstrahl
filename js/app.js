@@ -31,7 +31,7 @@ const ui = {
   source: (() => { try { return localStorage.getItem('zs-source') || 'tones'; } catch { return 'tones'; } })(),
   sp: { songs: sp.loadSongs(), devices: [], msg: '', plUrl: '' },
   playing: false, err: '',
-  role: 'local', mode: 'net', me: null,
+  role: 'local', mode: 'net', me: null, revealAt: 0,
   room: { code: '', players: [], status: '' },
   join: { code: '', name: '', msg: '', active: false, connected: false, lobby: [] },
 };
@@ -97,6 +97,7 @@ function setMediaSession() {
 }
 
 function dispatch(action) {
+  if (action.type === 'LOCK' || action.type === 'REVEAL') action = { ...action, now: Date.now() };
   const next = reduce(state, action);
   if (next === state) return false;
   state = next;
@@ -280,7 +281,8 @@ function card(song) {
 
 function slotHTML(i, mode, s) {
   const marks = [];
-  if (s.phase === 'challenge') {
+  const showTentative = s.phase === 'listen' && (ui.role === 'local' || (ui.role === 'player' && ui.me === s.active));
+  if (s.phase === 'challenge' || showTentative) {
     if (s.placement === i) marks.push(avatar(s.active, s.teams[s.active].name));
     if (s.challenge && s.challenge.slot === i) marks.push(avatar(s.challenge.team, s.teams[s.challenge.team].name));
   }
@@ -337,6 +339,18 @@ function resultHTML(s) {
   return h;
 }
 
+const delayMs = () => (state && state.revealDelay) ?? 5000;
+const waitLeft = () => {
+  if (!state || state.phase !== 'challenge') return 0;
+  const at = ui.role === 'player' ? ui.revealAt : (state.lockedAt ?? 0) + delayMs();
+  return Math.max(0, at - Date.now());
+};
+function countdownHTML() {
+  const left = waitLeft();
+  const pct = delayMs() > 0 ? Math.min(100, (1 - left / delayMs()) * 100) : 100;
+  return `<div class="cd" id="cd"><i style="width:${pct}%"></i><span>${left > 0 ? `Bedenkzeit: ${Math.ceil(left / 1000)} s` : 'Bedenkzeit vorbei'}</span></div>`;
+}
+
 function claimHTML(s) {
   const sk = s.skipped;
   if (!sk || s.phase === 'ended') return '';
@@ -389,10 +403,10 @@ function fieldHTML() {
   const title = role === 'player' && iAmActive ? 'Du bist dran' : `${name} ist dran`;
   if (s.phase === 'listen' || s.phase === 'challenge') {
     const sub =
-      s.phase === 'challenge' ? 'Position gesetzt.'
-      : role === 'local' ? 'Platte im DJ-Modus abspielen, zuhören und ein Feld auf der Zeitleiste wählen.'
+      s.phase === 'challenge' ? 'Festgelegt. Die anderen haben jetzt Bedenkzeit.'
+      : role === 'local' ? 'Platte im DJ-Modus abspielen, zuhören, ein Feld wählen (änderbar) und festlegen.'
       : role === 'host' ? `Platte im DJ-Modus abspielen. ${name} wählt auf dem eigenen Gerät.`
-      : iAmActive ? 'Hör zu und wähle ein Feld auf deiner Zeitleiste.'
+      : iAmActive ? 'Hör zu, wähle ein Feld (du kannst es ändern) und tippe dann auf „Festlegen“.'
       : `Hör zu. ${name} legt die Platte gleich ab.`;
     h += `<div class="stage"><div class="mystery ${ui.playing ? 'spin' : ''}">${vinyl('', pc(s.active), true)}</div>
       <div><h2>${title}</h2><p class="sub">${sub}</p></div></div>`;
@@ -403,17 +417,20 @@ function fieldHTML() {
   if (s.phase === 'listen') {
     h += boardHTML(s);
     if (role === 'local' || (role === 'player' && iAmActive)) {
-      h += `<div class="row"><button data-act="skip" ${t.tokens < 1 ? 'disabled' : ''}>Song überspringen (1 Token)</button></div>`;
+      h += `<div class="row">
+        <button class="primary" data-act="lock" ${s.placement === null ? 'disabled' : ''} style="flex:1;min-height:60px;font-size:1.2rem">Auswahl festlegen</button>
+        <button data-act="skip" ${t.tokens < 1 ? 'disabled' : ''}>Song überspringen (1 Token)</button></div>`;
     }
   } else if (s.phase === 'challenge') {
     h += boardHTML(s);
+    h += countdownHTML();
     if (!s.challenge) {
       const others =
         role === 'local' ? s.teams.filter((x) => x.id !== s.active && x.tokens >= 1)
         : role === 'player' ? s.teams.filter((x) => x.id === me && x.id !== s.active && x.tokens >= 1)
         : [];
       if (ui.challengeTeam !== null) h += `<p class="hint">${esc(s.teams[ui.challengeTeam].name)}: ein anderes Feld wählen.</p>`;
-      else h += `<p class="hint">${others.length || role === 'host' ? 'Ein Gegner kann jetzt mit 1 Token Einspruch erheben.' : 'Warte auf das Aufdecken.'}</p>`;
+      else h += `<p class="hint">${others.length || role === 'host' ? 'Wer anderer Meinung ist, kann jetzt mit 1 Token Einspruch erheben.' : 'Warte auf das Aufdecken.'}</p>`;
       h += `<div class="row">${others
         .map(
           (x) =>
@@ -423,7 +440,10 @@ function fieldHTML() {
     } else {
       h += `<p class="hint">Einspruch von ${esc(s.teams[s.challenge.team].name)} ist gesetzt.</p>`;
     }
-    if (ctl) h += `<div class="row"><button class="primary" data-act="reveal" style="flex:1;min-height:60px;font-size:1.2rem">Aufdecken</button></div>`;
+    if (role === 'local' || (role === 'player' && iAmActive)) {
+      const left = waitLeft();
+      h += `<div class="row"><button class="primary" id="revealbtn" data-act="reveal" ${left > 0 ? 'disabled' : ''} style="flex:1;min-height:60px;font-size:1.2rem">${left > 0 ? `Aufdecken in ${Math.ceil(left / 1000)} s` : 'Aufdecken'}</button></div>`;
+    } else if (role === 'host') h += `<p class="hint">${name} deckt nach der Bedenkzeit auf.</p>`;
   } else if (s.phase === 'revealed') {
     const song = s.songs[s.current];
     h += `<div class="reveal" style="--c:var(${decadeVar(song.year)})"><div class="y">${song.year}</div><div class="t">${esc(song.title)}</div><div class="a">${esc(song.artist)}</div></div>`;
@@ -469,7 +489,7 @@ function pushAll() {
   room.each((pid) => {
     const idx = ui.room.players.findIndex((x) => x.pid === pid);
     return state
-      ? { t: 'view', s: viewFor(state), you: idx }
+      ? { t: 'view', s: viewFor(state, Date.now(), idx), you: idx }
       : { t: 'lobby', names: ui.room.players.map((x) => x.name), you: idx };
   });
 }
@@ -559,6 +579,7 @@ function joinGame(code, name) {
         const prev = state;
         state = m.s;
         ui.me = m.you;
+        ui.revealAt = Date.now() + (m.s.wait ?? 0);
         if (!prev || prev.phase !== m.s.phase || m.s.challenge) ui.challengeTeam = null;
         ui.join.connected = true;
         ui.join.msg = '';
@@ -603,7 +624,7 @@ document.addEventListener('click', (e) => {
         : [...document.querySelectorAll('[data-name]')].map((x, k) => x.value.trim() || `Spieler ${k + 1}`);
       if (ui.role !== 'host') ui.names = names;
       const rands = Array.from({ length: names.length + 1 }, Math.random);
-      dispatch({ type: 'START', songs: songsForGame(), teamNames: names, rands });
+      dispatch({ type: 'START', songs: songsForGame(), teamNames: names, rands, delay: Number(store.get('zs-delay') ?? 5000) });
       ui.view = 'field';
       render();
       break;
@@ -623,7 +644,8 @@ document.addEventListener('click', (e) => {
       perform({ type: 'CHALLENGE', team, slot: i });
       break;
     }
-    case 'reveal': dispatch({ type: 'REVEAL' }); break;
+    case 'lock': perform({ type: 'LOCK' }); break;
+    case 'reveal': perform({ type: 'REVEAL' }); break;
     case 'naming': dispatch({ type: 'CONFIRM_NAMING' }); break;
     case 'skip': perform({ type: 'SKIP' }); break;
     case 'nextfield': dispatch({ type: 'NEXT', r: Math.random() }); break;
@@ -716,6 +738,20 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.matches('[data-dev]')) { sp.setDevice(e.target.value); render(); }
 });
+
+setInterval(() => {
+  if (!state || state.phase !== 'challenge') return;
+  const left = waitLeft();
+  const bar = document.querySelector('#cd i');
+  const txt = document.querySelector('#cd span');
+  const btn = document.getElementById('revealbtn');
+  if (bar) bar.style.width = Math.min(100, (1 - left / delayMs()) * 100) + '%';
+  if (txt) txt.textContent = left > 0 ? `Bedenkzeit: ${Math.ceil(left / 1000)} s` : 'Bedenkzeit vorbei';
+  if (btn) {
+    if (left > 0) btn.textContent = `Aufdecken in ${Math.ceil(left / 1000)} s`;
+    else if (btn.disabled) render();
+  }
+}, 200);
 
 (function boot() {
   const url = new URLSearchParams(location.search);
