@@ -15,7 +15,7 @@ export const norm = (s) =>
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 
-const BAD = /\b(live|demo|karaoke|cover|tribute|instrumental)\b/i;
+const BAD = /\b(live|demo|karaoke|cover|tribute|instrumental|dj.?mix|part of)\b/i;
 
 /** Frühestes Jahr unter den passenden MusicBrainz-Aufnahmen, sonst null. */
 export function pickYear(recordings, song) {
@@ -35,19 +35,29 @@ export function pickYear(recordings, song) {
   return best;
 }
 
+export const cleanTitle = (s) => String(s || '').replace(/\(.*?\)|\[.*?\]/g, ' ').replace(/\s-\s.*$/, '').replace(/\s+/g, ' ').trim() || String(s || '');
 const lucene = (s) => String(s).replace(/["\\]/g, ' ').trim();
 
-export async function lookupYear(song, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  const q = `recording:"${lucene(song.title)}" AND artist:"${lucene(String(song.artist).split(',')[0])}"`;
-  const url = `${MB}?query=${encodeURIComponent(q)}&limit=25&fmt=json`;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const r = await fetchFn(url, { headers: { Accept: 'application/json' } });
-    if (r.status === 503 || r.status === 429) { await sleep(2500); continue; } // zu schnell angefragt
-    if (!r.ok) throw new Error('MusicBrainz-Fehler ' + r.status);
-    const j = await r.json();
-    return pickYear(j.recordings, song);
+export async function lookupYear(song, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), delayMs = 1100) {
+  const q = `recording:"${lucene(cleanTitle(song.title))}" AND artist:"${lucene(String(song.artist).split(',')[0])}"`;
+  const page = async (offset) => {
+    const url = `${MB}?query=${encodeURIComponent(q)}&limit=100&offset=${offset}&fmt=json`;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const r = await fetchFn(url, { headers: { Accept: 'application/json' } });
+      if (r.status === 503 || r.status === 429) { await sleep(3000); continue; } // zu schnell angefragt oder überlastet
+      if (!r.ok) throw new Error('MusicBrainz-Fehler ' + r.status);
+      return r.json();
+    }
+    throw new Error('MusicBrainz ist gerade überlastet. Später nochmal versuchen.');
+  };
+  // Bei bekannten Titeln gibt es oft über 100 Aufnahmen, das Original steht nicht zwingend vorn: bis zu 2 Seiten lesen.
+  const first = await page(0);
+  let recs = first.recordings || [];
+  if ((first.count || 0) > 100) {
+    await sleep(delayMs);
+    recs = recs.concat((await page(100)).recordings || []);
   }
-  throw new Error('MusicBrainz ist gerade überlastet. Später nochmal versuchen.');
+  return pickYear(recs, song);
 }
 
 /** Prüft alle noch ungeprüften Songs nacheinander (MusicBrainz erlaubt ca. 1 Anfrage pro Sekunde). */
@@ -57,7 +67,7 @@ export async function checkAll(songs, { onProgress, signal, delayMs = 1100, fetc
   let done = 0;
   for (const s of todo) {
     if (signal?.aborted) break;
-    s.mb = await lookupYear(s, fetchFn, sleep);
+    s.mb = await lookupYear(s, fetchFn, sleep, delayMs);
     s.checked = true;
     onProgress?.(++done, todo.length, out);
     if (done < todo.length) await (sleep || ((ms) => new Promise((r) => setTimeout(r, ms))))(delayMs);
