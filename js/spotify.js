@@ -94,7 +94,13 @@ async function accessToken() {
 async function api(path, opts = {}) {
   const r = await fetch(API + path, { ...opts, headers: { Authorization: 'Bearer ' + (await accessToken()), 'Content-Type': 'application/json' } });
   if (r.status === 204) return null;
-  if (!r.ok) { const e = new Error('Spotify-Fehler ' + r.status); e.status = r.status; throw e; }
+  if (!r.ok) {
+    let why = '';
+    try { const j = await r.clone().json(); why = j?.error?.reason || j?.error?.message || ''; } catch {}
+    const e = new Error('Spotify-Fehler ' + r.status + (why ? ' (' + why + ')' : ''));
+    e.status = r.status;
+    throw e;
+  }
   const text = await r.text();
   return text ? JSON.parse(text) : null;
 }

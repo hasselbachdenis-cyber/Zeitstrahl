@@ -84,9 +84,9 @@ async function playCurrent() {
       await audio.play();
     }
     ui.playing = true;
-  } catch {
+  } catch (e) {
     ui.err = np.uri
-      ? 'Wiedergabe nicht möglich. Spotify verbinden und ein Gerät wählen (Premium nötig, Spotify auf dem Gerät geöffnet).'
+      ? 'Wiedergabe nicht möglich: ' + (e && e.message ? e.message : 'unbekannter Fehler') + '. Spotify verbinden und ein Gerät wählen (Premium nötig, Spotify auf dem Gerät geöffnet).'
       : 'Zum Abspielen auf Play tippen.';
   }
   render();
