@@ -264,7 +264,7 @@ function playerHTML() {
   if (state) return fieldHTML();
   return `<div class="hero">${vinyl('spin', '#ffc233')}<div><h1>${j.connected ? 'Du bist drin' : 'Verbinde …'}</h1>
       <p>${j.connected ? 'Warte, bis das Spiel startet.' : esc(j.msg || 'Einen Moment …')}</p></div></div>
-    ${j.source === 'spotify' ? `<section class="panel"><h2>Dein Spotify</h2><p class="hint">Der Song läuft auf deinem Spotify (Premium nötig). Verbinde dich und wähle dein Gerät. Titel und Interpret bleiben verdeckt.</p>${deviceSetupHTML()}</section>` : ''}
+    ${j.source === 'spotify' ? `<section class="panel"><h2>Dein Spotify</h2><p class="hint">Der Song läuft auf deinem Spotify (Premium nötig). Die Client-ID kommt automatisch vom Host. Verbinde dich und wähle dein Gerät. Titel und Interpret bleiben verdeckt.</p>${deviceSetupHTML()}</section>` : ''}
     ${j.lobby.length ? `<section class="panel"><h2>Im Raum</h2><div class="plist">${j.lobby.map((n, i) => `<div class="pl">${avatar(i, n)}<b>${esc(n)}</b></div>`).join('')}</div></section>` : ''}
     ${j.msg && j.connected ? `<div class="msg bad">${esc(j.msg)}</div>` : ''}`;
 }
@@ -522,9 +522,15 @@ function pushAll() {
   room.each((pid) => {
     const idx = ui.room.players.findIndex((x) => x.pid === pid);
     return state
-      ? { t: 'view', s: viewFor(state, Date.now(), idx), you: idx, play: nowPlayingOf(state), source: ui.source }
-      : { t: 'lobby', names: ui.room.players.map((x) => x.name), you: idx, source: ui.source };
+      ? { t: 'view', s: viewFor(state, Date.now(), idx), you: idx, play: nowPlayingOf(state), source: ui.source, cid: shareCid() }
+      : { t: 'lobby', names: ui.room.players.map((x) => x.name), you: idx, source: ui.source, cid: shareCid() };
   });
+}
+
+// Die Client-ID ist kein Geheimnis; der Host verteilt sie, damit Mitspieler sie nicht abtippen müssen.
+const shareCid = () => (ui.source === 'spotify' ? sp.getClientId() : '');
+function adoptCid(cid) {
+  if (cid && !sp.isConnected() && sp.getClientId() !== cid) sp.setClientId(cid);
 }
 
 function openRoom(code, retries = 4) {
@@ -615,6 +621,7 @@ function joinGame(code, name) {
         const prev = state;
         state = m.s;
         ui.join.source = m.source || 'tones';
+        adoptCid(m.cid);
         setNowPlaying(m.play || null, true);
         ui.me = m.you;
         ui.revealAt = Date.now() + (m.s.wait ?? 0);
@@ -626,6 +633,7 @@ function joinGame(code, name) {
         ui.me = m.you;
         ui.join.lobby = m.names;
         ui.join.source = m.source || 'tones';
+        adoptCid(m.cid);
         ui.join.connected = true;
         ui.join.msg = '';
       } else if (m.t === 'err') {
