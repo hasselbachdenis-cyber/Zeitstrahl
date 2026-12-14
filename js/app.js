@@ -2,6 +2,7 @@ import { reduce, WIN_CARDS } from './rules.js';
 import { SAMPLE_SONGS } from './sample.js';
 import { toneUrl, silentUrl } from './tones.js';
 import * as sp from './spotify.js';
+import * as yr from './years.js';
 import * as net from './net.js';
 import { viewFor, playerAction, newCode, cleanCode, nowPlayingOf } from './room.js';
 
@@ -30,6 +31,7 @@ const ui = {
   view: 'field', challengeTeam: null, names: ['Spieler 1', 'Spieler 2'],
   source: (() => { try { return localStorage.getItem('zs-source') || 'tones'; } catch { return 'tones'; } })(),
   sp: { songs: sp.loadSongs(), devices: [], msg: '', plUrl: '' },
+  yr: { running: false, done: 0, total: 0, ctrl: null, msg: '' },
   playing: false, err: '',
   role: 'local', mode: 'net', me: null, revealAt: 0, hostName: 'Spieler 1', nowPlaying: null,
   room: { code: '', players: [], status: '' },
@@ -177,6 +179,37 @@ const canStart = () => ui.source === 'tones' || (ui.sp.songs.length >= minSongs(
 const songsForGame = () => (ui.source === 'spotify' ? ui.sp.songs : SAMPLE_SONGS);
 const joinLink = () => `${location.origin}${location.pathname}?raum=${ui.room.code}`;
 
+function yearsHTML() {
+  const songs = ui.sp.songs;
+  if (!songs.length) return '';
+  const y = ui.yr;
+  const c = yr.summary(songs);
+  const look = songs.filter(yr.needsLook);
+  let h = `<div class="yearbox"><b>Jahre prüfen</b>
+    <p class="hint">Vergleicht das Jahr aus Spotify mit MusicBrainz (frühestes Erscheinen). Dauert etwa eine Sekunde pro Song. Dabei wird nur Titel und Interpret an MusicBrainz geschickt.</p>`;
+  if (y.running) {
+    h += `<p class="hint">Prüfe ${y.done} von ${y.total} …</p><div class="row"><button data-act="yrstop">Abbrechen</button></div>`;
+  } else {
+    h += `<div class="row"><button data-act="yrcheck">${c.open === songs.length ? 'Jahre prüfen' : c.open ? 'Rest prüfen' : 'Erneut prüfen'}</button>`;
+    if (c.earlier) h += `<button data-act="yrapply">${c.earlier} früheres Jahr übernehmen</button>`;
+    h += `</div>`;
+  }
+  if (c.open < songs.length) {
+    h += `<p class="hint">${c.ok} bestätigt · ${c.earlier} früher bei MusicBrainz · ${c.later} später · ${c.none} nicht gefunden${c.open ? ` · ${c.open} offen` : ''}</p>`;
+  }
+  if (look.length) {
+    h += `<details class="yearlist"${ui.yrOpen ? ' open' : ''}><summary>${look.length} Songs ansehen und korrigieren (verrät die Songs!)</summary>
+      ${look.map((s) => {
+        const k = yr.classify(s);
+        const note = k === 'earlier' ? `MusicBrainz: ${s.mb}` : k === 'later' ? `MusicBrainz: ${s.mb} (später)` : k === 'none' ? 'nicht gefunden' : s.suspect ? 'Sampler' : '';
+        return `<div class="yrow"><span><b>${esc(s.title)}</b><br><small>${esc(s.artist)} · ${esc(note)}${s.yearSpotify ? ` · Spotify: ${s.yearSpotify}` : ''}</small></span>
+          <input type="number" min="1900" max="2100" value="${s.year}" data-yr="${esc(s.id)}" aria-label="Jahr">
+          <button data-act="yrdel" data-id="${esc(s.id)}" aria-label="Song entfernen">✕</button></div>`;
+      }).join('')}</details>`;
+  }
+  return h + (y.msg ? `<p class="hint">${esc(y.msg)}</p>` : '') + '</div>';
+}
+
 function spotifySetupHTML() {
   const x = ui.sp;
   let h = `<p class="hint">Die App schickt nur Befehle an ein Spotify-Gerät (Premium nötig). Titel und Interpret werden nie angezeigt.
@@ -192,6 +225,7 @@ function spotifySetupHTML() {
       <button data-act="spdevs">Geräte suchen</button>
       <button data-act="spdisconnect">Trennen</button></div>
       <p class="hint">${x.songs.length} Songs geladen (mindestens ${minSongs()} nötig).</p>
+      ${yearsHTML()}
       <div><label for="dev">Wiedergabegerät</label>
       <select id="dev" data-dev>${'<option value="">– wählen –</option>' + x.devices.map((d) => `<option value="${esc(d.id)}" ${d.id === sp.getDevice() ? 'selected' : ''}>${esc(d.name)} (${esc(d.type)})</option>`).join('')}</select></div>`;
   }
@@ -718,6 +752,21 @@ document.addEventListener('click', (e) => {
         })
         .catch((err) => { ui.sp.msg = err.message; render(); });
       break;
+    case 'yrcheck': {
+      const ctrl = new AbortController();
+      ui.yr = { running: true, done: 0, total: ui.sp.songs.filter((x) => !x.checked).length, ctrl, msg: '' };
+      render();
+      yr.checkAll(ui.sp.songs, {
+        signal: ctrl.signal,
+        onProgress: (d, t, cur) => { ui.yr.done = d; ui.yr.total = t; ui.sp.songs = cur; sp.saveSongs(cur); if (d % 3 === 0) render(); },
+      })
+        .then((r) => { ui.sp.songs = r; sp.saveSongs(r); ui.yr = { ...ui.yr, running: false, msg: ctrl.signal.aborted ? 'Abgebrochen. Der Rest kann später geprüft werden.' : '' }; render(); })
+        .catch((err) => { ui.yr = { ...ui.yr, running: false, msg: err.message || 'Prüfung fehlgeschlagen. Internet prüfen.' }; render(); });
+      break;
+    }
+    case 'yrstop': ui.yr.ctrl && ui.yr.ctrl.abort(); break;
+    case 'yrapply': ui.sp.songs = yr.applyEarlier(ui.sp.songs); sp.saveSongs(ui.sp.songs); render(); break;
+    case 'yrdel': ui.sp.songs = yr.removeSong(ui.sp.songs, el.dataset.id); sp.saveSongs(ui.sp.songs); render(); break;
     case 'next': nextSong(); break;
     case 'reset':
       if (window.confirm('Partie wirklich beenden und neu starten?')) {
@@ -782,8 +831,14 @@ document.addEventListener('input', (e) => {
   else if (t.matches('[data-cid]')) sp.setClientId(t.value);
   else if (t.matches('[data-pl]')) ui.sp.plUrl = t.value;
 });
+document.addEventListener('toggle', (e) => { if (e.target.matches && e.target.matches('.yearlist')) ui.yrOpen = e.target.open; }, true);
 document.addEventListener('change', (e) => {
   if (e.target.matches('[data-dev]')) { sp.setDevice(e.target.value); render(); }
+  else if (e.target.matches('[data-yr]')) {
+    ui.sp.songs = yr.setYear(ui.sp.songs, e.target.dataset.yr, e.target.value);
+    sp.saveSongs(ui.sp.songs);
+    render();
+  }
 });
 
 setInterval(() => {

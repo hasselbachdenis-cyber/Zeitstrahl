@@ -17,6 +17,7 @@ export const isConnected = () => !!get(K.tok);
 export const getDevice = () => get(K.dev) || '';
 export const setDevice = (id) => put(K.dev, id || null);
 export const disconnect = () => { put(K.tok, null); put(K.ver, null); };
+export const saveSongs = (songs) => put(K.songs, JSON.stringify(songs));
 export const loadSongs = () => { try { return JSON.parse(get(K.songs)) || []; } catch { return []; } };
 
 /* ---------- reine Hilfsfunktionen (getestet) ---------- */
