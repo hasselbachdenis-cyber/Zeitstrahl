@@ -3,6 +3,7 @@ import { SAMPLE_SONGS } from './sample.js';
 import { toneUrl, silentUrl } from './tones.js';
 import * as sp from './spotify.js';
 import * as yr from './years.js';
+import { PRESETS } from './presets.js';
 import * as net from './net.js';
 import { viewFor, playerAction, newCode, cleanCode, nowPlayingOf } from './room.js';
 
@@ -31,6 +32,7 @@ const ui = {
   view: 'field', challengeTeam: null, names: ['Spieler 1', 'Spieler 2'],
   source: (() => { try { return localStorage.getItem('zs-source') || 'tones'; } catch { return 'tones'; } })(),
   sp: { songs: sp.loadSongs(), devices: [], msg: '', plUrl: '' },
+  mk: { running: false, done: 0, total: 0, msg: '', url: '' },
   yr: { running: false, done: 0, total: 0, ctrl: null, msg: '' },
   playing: false, err: '',
   role: 'local', mode: 'net', me: null, revealAt: 0, hostName: 'Spieler 1', nowPlaying: null,
@@ -179,6 +181,23 @@ const canStart = () => ui.source === 'tones' || (ui.sp.songs.length >= minSongs(
 const songsForGame = () => (ui.source === 'spotify' ? ui.sp.songs : SAMPLE_SONGS);
 const joinLink = () => `${location.origin}${location.pathname}?raum=${ui.room.code}`;
 
+function presetsHTML() {
+  const m = ui.mk;
+  let h = `<div class="yearbox"><b>Fertige Playlist anlegen</b>
+    <p class="hint">Die App sucht die Songs bei Spotify und legt eine private Playlist in deinem Konto an. Danach werden die Jahre geprüft.</p>`;
+  if (!sp.canCreate()) {
+    h += `<div class="row"><button data-act="mkreconnect">Mit Playlist-Rechten neu verbinden</button></div>
+      <p class="hint">Einmalig nötig, damit die App Playlists anlegen darf.</p>`;
+  } else if (m.running) {
+    h += `<p class="hint">Suche Songs: ${m.done} von ${m.total} …</p>`;
+  } else {
+    h += `<div class="row">${PRESETS.map((p) => `<button data-act="mkpreset" data-id="${esc(p.id)}">${esc(p.name.replace('Zeitstrahl: ', ''))} (${p.songs.length})</button>`).join('')}</div>`;
+  }
+  if (m.msg) h += `<p class="hint">${esc(m.msg)}</p>`;
+  if (m.url) h += `<p class="hint"><a href="${esc(m.url)}" target="_blank" rel="noopener">Playlist in Spotify öffnen</a></p>`;
+  return h + '</div>';
+}
+
 function yearsHTML() {
   const songs = ui.sp.songs;
   if (!songs.length) return '';
@@ -225,6 +244,7 @@ function spotifySetupHTML() {
       <button data-act="spdevs">Geräte suchen</button>
       <button data-act="spdisconnect">Trennen</button></div>
       <p class="hint">${x.songs.length} Songs geladen (mindestens ${minSongs()} nötig).</p>
+      ${presetsHTML()}
       ${yearsHTML()}
       <div><label for="dev">Wiedergabegerät</label>
       <select id="dev" data-dev>${'<option value="">– wählen –</option>' + x.devices.map((d) => `<option value="${esc(d.id)}" ${d.id === sp.getDevice() ? 'selected' : ''}>${esc(d.name)} (${esc(d.type)})</option>`).join('')}</select></div>`;
@@ -769,6 +789,27 @@ document.addEventListener('click', (e) => {
     case 'spdevs': refreshDevices(); break;
     case 'sploadpl': loadPlaylist(); break;
     case 'yrcheck': startYearCheck(); break;
+    case 'mkreconnect': sp.login({ create: true }).catch((err) => { ui.sp.msg = err.message; render(); }); break;
+    case 'mkpreset': {
+      const p = PRESETS.find((x) => x.id === el.dataset.id);
+      if (!p || ui.mk.running) break;
+      ui.mk = { running: true, done: 0, total: p.songs.length, msg: '', url: '' };
+      render();
+      sp.createPlaylist(p.name, p.songs, (d, t) => { ui.mk.done = d; ui.mk.total = t; if (d % 5 === 0) render(); })
+        .then((r) => {
+          ui.sp.songs = r.songs;
+          sp.saveSongs(r.songs);
+          ui.mk = { running: false, done: 0, total: 0, url: r.url, msg: `${r.songs.length} Songs angelegt${r.missing.length ? `, ${r.missing.length} nicht gefunden` : ''}.` };
+          render();
+          startYearCheck();
+        })
+        .catch((err) => {
+          const perm = err.status === 401 || err.status === 403;
+          ui.mk = { running: false, done: 0, total: 0, url: '', msg: perm ? 'Spotify lehnt das Anlegen ab. Neu mit Playlist-Rechten verbinden (Trennen, dann „Mit Playlist-Rechten neu verbinden“).' : err.message };
+          render();
+        });
+      break;
+    }
     case 'yrstop': ui.yr.ctrl && ui.yr.ctrl.abort(); break;
     case 'yrapply': ui.sp.songs = yr.applyEarlier(ui.sp.songs); sp.saveSongs(ui.sp.songs); render(); break;
     case 'yrdel': ui.sp.songs = yr.removeSong(ui.sp.songs, el.dataset.id); sp.saveSongs(ui.sp.songs); render(); break;
